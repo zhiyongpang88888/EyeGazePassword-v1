@@ -8,38 +8,90 @@ struct EyeInfo {
     bool hasPupil = false;
 };
 
+// 控制模式：融合（头+眼）/ 只用眼睛 / 只用头部
+enum class ControlMode { Fused = 0, EyeOnly = 1, HeadOnly = 2 };
+
 // 一帧的检测结果
 struct TrackResult {
     bool faceFound = false;
     cv::Rect faceBox;
     std::vector<EyeInfo> eyes;
-    // 视线偏移，范围大约 [-1, 1]，(0,0) 表示看正前方
+    cv::Point2f gazeEye  = {0.f, 0.f};  // 眼睛分量，[-1,1]
+    cv::Point2f gazeHead = {0.f, 0.f};  // 头部分量，[-1,1]
+    bool poseFresh = false;             // 本帧姿态项是新测的（false=丢检保持）
+    // 当前模式下的控制量，范围 [-1,1]，(0,0) 表示待机区 —— 九宫格只消费这一个
     cv::Point2f gaze = {0.f, 0.f};
 };
 
-// 【任务2/3/4】人脸检测 + 人眼检测 + 粗略视线估计
-// demo 用最简单的暗像素质心法，精度有限，留给大家用光流/landmark等方法改进
+// 【任务2/3/4】人脸检测 + 人眼检测 + 视线估计（眼睛 + 头部双通道融合）
+//
+// 视线在人体上的真实分解是 world ≈ head + eye（小角度下头姿角与眼球角直接相加），
+// 所以这里把两条通道分别估出来再融合：
+//   眼通道：瞳孔在眼框中的相对位置（眼球相对头的转角）
+//   头通道：脸框相对中立位的位移（头的平移）+ 眼中点在脸框内的相对位置（头的转角）
+// 两条通道都按"镜像所见即所得"约定：向右/向下为正。
 class GazeTracker {
 public:
+    // 融合权重：两者相关运动时约等于把眼睛量程原样保留，单独用某一通道时仍够得着边缘格
+    static constexpr float kEyeWeight  = 0.55f;
+    static constexpr float kHeadWeight = 0.55f;
+
+    // 头通道内部：平移是主力（信噪比高），转角项只有脸宽的百分之几，只当辅助
+    static constexpr float kTransWeight = 0.70f;
+    static constexpr float kPoseWeight  = 0.30f;
+
     // cascadeDir: haarcascade xml 文件所在目录
     bool load(const std::string& cascadeDir);
 
     // 输入 BGR 帧，输出检测结果
     TrackResult process(const cv::Mat& frame);
 
+    void setControlMode(ControlMode m) { mode_ = m; }
+    ControlMode controlMode() const { return mode_; }
+
+    // 把当前姿态设为中立位/零位（按键 C 触发）：脸位置、眼中点结构偏置、瞳孔零位一起重取
+    void resetHeadReference() { headRefInit_ = false; poseBiasInit_ = false; eyeBiasInit_ = false; }
+
+    void setPoseEnabled(bool on) { poseEnabled_ = on; }
+    bool poseEnabled() const { return poseEnabled_; }
+
 private:
     cv::CascadeClassifier faceCascade_;
     cv::CascadeClassifier eyeCascade_;
 
-    // 稳定化状态：平滑 + 丢眼保持（防止十字乱跳，学生可换成卡尔曼滤波）
-    cv::Point2f smoothGaze_{0.f, 0.f};   // 指数滑动平均后的视线
-    int framesLostEyes_ = 0;             // 连续没检到眼睛的帧数
+    // 在眼睛 ROI 内找瞳孔（暗区质心）
+    bool findPupil(const cv::Mat& gray, const cv::Rect& eyeRoi, cv::Point2f& pupilOut);
 
-    // 自动量程：瞳孔物理移动小，原始偏移通常到不了 ±0.35 的分界线，
-    // 用历史极值把实际范围拉伸到 [-1,1]（简化版"标定"，9 点标定留给学生做）
+    // 头部方向：平移 + 转角两个子项，输出平滑后的 [-1,1]
+    cv::Point2f estimateHead(const TrackResult& r, bool& poseFresh);
+
+    // 自动量程：用历史极值把实际范围拉伸到 [-1,1]（简化版标定）
+    static float autoRange(float v, float& ext, float floorVal, float gain = 1.f);
+
+    // ---------- 眼通道状态 ----------
+    cv::Point2f smoothGaze_{0.f, 0.f};   // 指数滑动平均后的视线
+    cv::Point2f eyeBias_{0.f, 0.f};      // 瞳孔"正前方"零位（眼框几何导致的结构性偏置）
+    bool eyeBiasInit_ = false;
+    int eyeBiasN_ = 0;                   // 零位收敛期计数（前几个样本不作数）
+    int framesLostEyes_ = 0;             // 连续没检到眼睛的帧数
     float extX_ = 0.30f;                 // x 轴历史极值（缓慢遗忘）
     float extY_ = 0.30f;                 // y 轴历史极值
 
-    // 在眼睛 ROI 内找瞳孔（暗区质心）
-    bool findPupil(const cv::Mat& gray, const cv::Rect& eyeRoi, cv::Point2f& pupilOut);
+    // ---------- 头通道状态 ----------
+    ControlMode mode_ = ControlMode::Fused;
+    bool poseEnabled_ = true;
+    cv::Point2f headRef_{0.f, 0.f};      // 头部中立位（像素）
+    bool headRefInit_ = false;
+    int headRefN_ = 0;                   // 中立位收敛期计数
+    cv::Point2f poseBias_{0.f, 0.f};     // 眼中点在脸框内的结构偏置
+    bool poseBiasInit_ = false;
+    int poseBiasN_ = 0;                  // 结构偏置收敛期计数
+    cv::Point2f lastPose_{0.f, 0.f};     // 姿态项保持值（丢检时用）
+    int framesNoPose_ = 0;
+    cv::Point2f smoothHead_{0.f, 0.f};
+    float extTx_ = 0.10f, extTy_ = 0.10f;   // 平移量程（脸宽的 10% 起步）
+    float extPx_ = 0.006f, extPy_ = 0.006f; // 转角量程（脸宽的 0.6% 起步）
+
+    // ---------- 输出 ----------
+    cv::Point2f lastCtl_{0.f, 0.f};
 };

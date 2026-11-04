@@ -20,3 +20,13 @@ Release/
 # keep data but ignore big local files
 data/*.avi
 !data/test.avi
+
+# Office temp lock files
+~$*
+
+# tools/ probe outputs (keep probe.cpp + build_probe.bat only)
+tools/*.csv
+tools/*.png
+tools/*.txt
+tools/opencv_*.dll
+tools/probe_build/

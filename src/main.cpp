@@ -1,7 +1,8 @@
 // EyeGazePassword - 课设 demo 主程序
-// 功能：摄像头采集 / 人脸检测 / 人眼检测 / 九宫格视线追踪 / 密码输入
-// 按键：ESC或Q退出，R重新输入密码，M切换模式(视线演示/密码输入)
-// 菜单：文件-退出；模式-切换/重置；帮助-关于
+// 功能：摄像头采集 / 人脸检测 / 人眼检测 / 九宫格视线追踪 / 头+眼融合控制 / 密码输入
+// 按键：ESC或Q退出，R重新输入密码，M切换模式，H切换控制模式(融合/眼睛/头部)，
+//       C重置头部中立位，P开关头部转角项
+// 菜单：文件-退出；模式-切换/重置/控制模式；帮助-关于
 #include <opencv2/opencv.hpp>
 #include <iostream>
 #include <string>
@@ -19,27 +20,33 @@
 // OpenCV 自带窗口过程不认识菜单命令，所以子类化它：收到 WM_COMMAND 时
 // 记下命令码，主循环每帧读取执行（同一 UI 线程，安全）。
 static bool g_menuQuit = false;
-static int  g_menuCmd = 0;   // 1=重置密码  2=切换模式
+static int  g_menuCmd = 0;   // 1=重置密码  2=切换密码模式  3=切换控制模式  4=重置头部中立位
 static WNDPROC g_origWndProc = nullptr;
 
 enum MenuId {
-    IDM_EXIT   = 1001,
-    IDM_RESET  = 1002,
-    IDM_MODE   = 1003,
-    IDM_ABOUT  = 1004,
+    IDM_EXIT     = 1001,
+    IDM_RESET    = 1002,
+    IDM_MODE     = 1003,
+    IDM_ABOUT    = 1004,
+    IDM_CONTROL  = 1005,
+    IDM_RECENTER = 1006,
 };
 
 static LRESULT CALLBACK MenuWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     if (msg == WM_COMMAND) {
         switch (LOWORD(wParam)) {
-        case IDM_EXIT:  g_menuQuit = true; break;
-        case IDM_RESET: g_menuCmd  = 1;    break;
-        case IDM_MODE:  g_menuCmd  = 2;    break;
+        case IDM_EXIT:     g_menuQuit = true; break;
+        case IDM_RESET:    g_menuCmd  = 1;    break;
+        case IDM_MODE:     g_menuCmd  = 2;    break;
+        case IDM_CONTROL:  g_menuCmd  = 3;    break;
+        case IDM_RECENTER: g_menuCmd  = 4;    break;
         case IDM_ABOUT:
             MessageBoxW(hWnd,
                 L"EyeGazePassword 课设 Demo\n\n"
-                L"注视九宫格数字约 1 秒即选中，\n"
+                L"注视九宫格数字约 1 秒即选中。\n"
+                L"默认是「头+眼融合」控制：转头/移头和转眼都能选格；\n"
+                L"H 键切换 融合 / 只用眼睛 / 只用头部，C 键重新取头部中立位。\n"
                 L"演示密码 1234（M 键或菜单切换密码模式）。",
                 L"关于", MB_OK | MB_ICONINFORMATION);
             break;
@@ -59,10 +66,12 @@ static void installMenu(const std::string& title)
     HMENU hMode  = CreatePopupMenu();   // 模式
     HMENU hHelp  = CreatePopupMenu();   // 帮助
 
-    AppendMenuW(hFile, MF_STRING, IDM_EXIT,  L"退出(&X)\tAlt+F4");
-    AppendMenuW(hMode, MF_STRING, IDM_MODE,  L"切换 视线/密码 模式(&M)");
-    AppendMenuW(hMode, MF_STRING, IDM_RESET, L"重置密码(&R)");
-    AppendMenuW(hHelp, MF_STRING, IDM_ABOUT, L"关于(&A)...");
+    AppendMenuW(hFile, MF_STRING, IDM_EXIT,     L"退出(&X)\tAlt+F4");
+    AppendMenuW(hMode, MF_STRING, IDM_MODE,     L"切换 视线/密码 模式(&M)");
+    AppendMenuW(hMode, MF_STRING, IDM_CONTROL,  L"切换控制模式 融合/眼睛/头部(&H)");
+    AppendMenuW(hMode, MF_STRING, IDM_RECENTER, L"重置头部中立位(&C)");
+    AppendMenuW(hMode, MF_STRING, IDM_RESET,    L"重置密码(&R)");
+    AppendMenuW(hHelp, MF_STRING, IDM_ABOUT,    L"关于(&A)...");
 
     AppendMenuW(hBar, MF_POPUP, (UINT_PTR)hFile, L"文件(&F)");
     AppendMenuW(hBar, MF_POPUP, (UINT_PTR)hMode, L"模式(&M)");
@@ -154,7 +163,22 @@ static int drawGrid(cv::Mat& canvas, GridUI& g, int curR, int curC, bool aiming)
     return picked;
 }
 
-// 在摄像头上画检测框和视线十字
+// 控制模式显示名 / 循环切换
+static const char* ctrlName(ControlMode m)
+{
+    switch (m) {
+    case ControlMode::EyeOnly:  return "EYE ONLY";
+    case ControlMode::HeadOnly: return "HEAD ONLY";
+    default:                    return "FUSED";
+    }
+}
+static ControlMode nextCtrl(ControlMode m)
+{
+    return (ControlMode)(((int)m + 1) % 3);
+}
+
+// 在摄像头上画检测框、视线十字，以及头/眼/融合三个方向向量
+// （向量从脸框中心出发：绿=眼睛，橙=头部，品红=融合结果）
 static void drawOverlay(cv::Mat& frame, const TrackResult& tr)
 {
     if (!tr.faceFound) {
@@ -176,7 +200,21 @@ static void drawOverlay(cv::Mat& frame, const TrackResult& tr)
                        "  pupil=" + std::to_string(pupils),
                 cv::Point(10, 58), cv::FONT_HERSHEY_SIMPLEX, 0.6,
                 pupils >= 2 ? cv::Scalar(0, 255, 0) : cv::Scalar(0, 165, 255), 2);
-    // 用一个小十字显示估计的视线方向（画在画面中心附近）
+
+    // 头 / 眼 / 融合 三个方向向量（脸框中心为原点）
+    cv::Point fc(tr.faceBox.x + tr.faceBox.width / 2,
+                 tr.faceBox.y + tr.faceBox.height / 2);
+    auto arrow = [&](const cv::Point2f& g, const cv::Scalar& c, int thick) {
+        cv::Point tip = fc + cv::Point((int)(g.x * 0.45f * tr.faceBox.width),
+                                       (int)(g.y * 0.45f * tr.faceBox.height));
+        cv::line(frame, fc, tip, c, thick, cv::LINE_AA);
+        cv::circle(frame, tip, 4, c, cv::FILLED);
+    };
+    arrow(tr.gazeEye,  cv::Scalar(0, 255, 0), 2);     // 绿：眼睛
+    arrow(tr.gazeHead, cv::Scalar(0, 165, 255), 2);   // 橙：头部
+    arrow(tr.gaze,     cv::Scalar(255, 0, 255), 1);   // 品红：融合
+
+    // 用一个小十字显示当前控制量（画在画面中心附近）
     cv::Point center(frame.cols / 2, frame.rows / 2);
     cv::Point tip = center + cv::Point((int)(tr.gaze.x * 80), (int)(tr.gaze.y * 80));
     cv::line(frame, center, tip, cv::Scalar(0, 255, 0), 2);
@@ -264,7 +302,6 @@ int main(int argc, char** argv)
     GridUI grid;
     PasswordGate gate;
     bool passwordMode = false;
-    int smoothR = -1, smoothC = -1; // 平滑后的注视格
 
     cv::Mat frame;
     while (true) {
@@ -291,13 +328,19 @@ int main(int argc, char** argv)
         else { same = 0; lastR = curR; lastC = curC; }
         bool stable = aiming && same >= 3;
 
-        // 视线调试：数值长期在 (-0.15,0.15) 说明停在待机区，要往格子方向看
+        // 调试：眼/头/融合三路数值。head 长期为 0 说明没检到脸或转角项被关掉；
+        // ctl 长期在 (-0.15,0.15) 说明还停在待机区，要往格子方向看（或动动头）
         {
-            char dbg[96];
-            snprintf(dbg, sizeof(dbg), "gaze=(%.2f,%.2f)  cell=(%d,%d)%s",
-                     tr.gaze.x, tr.gaze.y, curR, curC,
-                     stable ? "  aiming" : "");
+            char dbg[128];
+            snprintf(dbg, sizeof(dbg), "eye=(%.2f,%.2f)  head=(%.2f,%.2f)  ctl=(%.2f,%.2f)%s",
+                     tr.gazeEye.x, tr.gazeEye.y, tr.gazeHead.x, tr.gazeHead.y,
+                     tr.gaze.x, tr.gaze.y, stable ? "  aiming" : "");
             cv::putText(canvas, dbg, cv::Point(10, 84),
+                        cv::FONT_HERSHEY_SIMPLEX, 0.55, cv::Scalar(255, 255, 0), 1);
+            snprintf(dbg, sizeof(dbg), "cell=(%d,%d)  Ctrl:%s  pose:%s",
+                     curR, curC, ctrlName(tracker.controlMode()),
+                     tracker.poseEnabled() ? (tr.poseFresh ? "on" : "hold") : "off");
+            cv::putText(canvas, dbg, cv::Point(10, 106),
                         cv::FONT_HERSHEY_SIMPLEX, 0.55, cv::Scalar(255, 255, 0), 1);
         }
 
@@ -335,13 +378,35 @@ int main(int argc, char** argv)
         if (g_menuQuit) break;
         if (g_menuCmd == 1) { gate.clear(); g_menuCmd = 0; }
         if (g_menuCmd == 2) { passwordMode = !passwordMode; gate.clear(); g_menuCmd = 0; }
+        if (g_menuCmd == 3) {                                    // 切换控制模式
+            tracker.setControlMode(nextCtrl(tracker.controlMode()));
+            std::cout << "[CTRL] " << ctrlName(tracker.controlMode()) << "\n";
+            g_menuCmd = 0;
+        }
+        if (g_menuCmd == 4) {                                    // 重置头部中立位
+            tracker.resetHeadReference();
+            std::cout << "[HEAD] neutral reference reset\n";
+            g_menuCmd = 0;
+        }
 #endif
 
         if (key == 27 || key == 'q' || key == 'Q') break;      // ESC/Q 退出
         if (key == 'r' || key == 'R') gate.clear();             // 重输
-        if (key == 'm' || key == 'M') {                         // 切换模式
+        if (key == 'm' || key == 'M') {                         // 切换 视线/密码 模式
             passwordMode = !passwordMode;
             gate.clear();
+        }
+        if (key == 'h' || key == 'H') {                         // 切换控制模式：融合/眼睛/头部
+            tracker.setControlMode(nextCtrl(tracker.controlMode()));
+            std::cout << "[CTRL] " << ctrlName(tracker.controlMode()) << "\n";
+        }
+        if (key == 'c' || key == 'C') {                         // 重新取头部中立位
+            tracker.resetHeadReference();
+            std::cout << "[HEAD] neutral reference reset\n";
+        }
+        if (key == 'p' || key == 'P') {                         // 头部转角项开关（调符号用）
+            tracker.setPoseEnabled(!tracker.poseEnabled());
+            std::cout << "[HEAD] pose term " << (tracker.poseEnabled() ? "ON" : "OFF") << "\n";
         }
         // 键盘数字路：与眼控同一入口，方便对比测试（仅密码模式）
         if (passwordMode && key >= '1' && key <= '9') {
