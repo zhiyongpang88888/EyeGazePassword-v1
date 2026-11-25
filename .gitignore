@@ -20,6 +20,8 @@ Release/
 # keep data but ignore big local files
 data/*.avi
 !data/test.avi
+# per-user guided calibration result (generate with K, clear with X)
+data/calibration.yml
 
 # Office temp lock files
 ~$*
@@ -30,3 +32,9 @@ tools/*.png
 tools/*.txt
 tools/opencv_*.dll
 tools/probe_build/
+
+# patent materials (keep local only, not published)
+发明专利-*
+专利草稿-*
+专利评估申请流程.pdf
+专利评估申请材料/

@@ -7,8 +7,11 @@
 #include <iostream>
 #include <string>
 #include <cmath>
+#include <cstdio>
+#include <fstream>
 #include "GazeTracker.h"
 #include "PasswordGate.h"
+#include "VoiceGuide.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -30,6 +33,9 @@ enum MenuId {
     IDM_ABOUT    = 1004,
     IDM_CONTROL  = 1005,
     IDM_RECENTER = 1006,
+    IDM_CALIB    = 1007,
+    IDM_CLEARCAL = 1008,
+    IDM_VOICE    = 1009,
 };
 
 static LRESULT CALLBACK MenuWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -41,12 +47,17 @@ static LRESULT CALLBACK MenuWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         case IDM_MODE:     g_menuCmd  = 2;    break;
         case IDM_CONTROL:  g_menuCmd  = 3;    break;
         case IDM_RECENTER: g_menuCmd  = 4;    break;
+        case IDM_CALIB:    g_menuCmd  = 5;    break;
+        case IDM_CLEARCAL: g_menuCmd  = 6;    break;
+        case IDM_VOICE:    g_menuCmd  = 7;    break;
         case IDM_ABOUT:
             MessageBoxW(hWnd,
                 L"EyeGazePassword 课设 Demo\n\n"
                 L"注视九宫格数字约 1 秒即选中。\n"
+                L"K 键开始引导式标定：先眼 5 点，再头 5 点；全程有语音提示，结果自动保存。\n"
+                L"C 键重取零位，X 键清除标定回到自动量程，V 键开关语音指导。\n"
                 L"默认是「头+眼融合」控制：转头/移头和转眼都能选格；\n"
-                L"H 键切换 融合 / 只用眼睛 / 只用头部，C 键重新取头部中立位。\n"
+                L"H 键切换 融合 / 只用眼睛 / 只用头部。\n"
                 L"演示密码 1234（M 键或菜单切换密码模式）。",
                 L"关于", MB_OK | MB_ICONINFORMATION);
             break;
@@ -69,8 +80,11 @@ static void installMenu(const std::string& title)
     AppendMenuW(hFile, MF_STRING, IDM_EXIT,     L"退出(&X)\tAlt+F4");
     AppendMenuW(hMode, MF_STRING, IDM_MODE,     L"切换 视线/密码 模式(&M)");
     AppendMenuW(hMode, MF_STRING, IDM_CONTROL,  L"切换控制模式 融合/眼睛/头部(&H)");
-    AppendMenuW(hMode, MF_STRING, IDM_RECENTER, L"重置头部中立位(&C)");
+    AppendMenuW(hMode, MF_STRING, IDM_RECENTER, L"重置零位/中立位(&C)");
+    AppendMenuW(hMode, MF_STRING, IDM_CALIB,    L"开始眼/头引导式标定(&K)");
+    AppendMenuW(hMode, MF_STRING, IDM_CLEARCAL, L"清除标定，回到自动量程(&X)");
     AppendMenuW(hMode, MF_STRING, IDM_RESET,    L"重置密码(&R)");
+    AppendMenuW(hHelp, MF_STRING, IDM_VOICE,    L"语音指导开关(&V)");
     AppendMenuW(hHelp, MF_STRING, IDM_ABOUT,    L"关于(&A)...");
 
     AppendMenuW(hBar, MF_POPUP, (UINT_PTR)hFile, L"文件(&F)");
@@ -221,6 +235,73 @@ static void drawOverlay(cv::Mat& frame, const TrackResult& tr)
     cv::circle(frame, tip, 6, cv::Scalar(0, 255, 0), 2);
 }
 
+// 标定状态简称（用于调试行）
+static const char* calibStateName(const GazeTracker& t)
+{
+    if (t.hasEyeCalibration() && t.hasHeadCalibration()) return "EYE+HEAD";
+    if (t.hasEyeCalibration()) return "EYE";
+    if (t.hasHeadCalibration()) return "HEAD";
+    return "AUTO";
+}
+
+// 标定覆盖层：目标格、注视圆点、采集进度与提示
+static void drawCalibration(cv::Mat& canvas, const GridUI& grid, const GazeTracker& t)
+{
+    int r = 1, c = 1;
+    t.calibTargetCell(r, c);
+    cv::Rect cr = grid.cells[r][c];
+    cv::Point center(cr.x + cr.width / 2, cr.y + cr.height / 2);
+
+    cv::rectangle(canvas, cr, cv::Scalar(0, 220, 220), 3);
+    int radius = 16 + (t.calibPreparing() ? 4 : 0);
+    cv::circle(canvas, center, radius, cv::Scalar(0, 255, 255), cv::FILLED, cv::LINE_AA);
+    cv::circle(canvas, center, radius + 12, cv::Scalar(0, 200, 200), 2, cv::LINE_AA);
+
+    float p = t.calibProgress();
+    if (p > 0.001f) {
+        cv::ellipse(canvas, center, cv::Size(radius + 24, radius + 24), 0.0,
+                    -90.0, -90.0 + 360.0 * p, cv::Scalar(0, 255, 0), 5, cv::LINE_AA);
+    }
+
+    std::string msg = std::string("CALIBRATION ") + (t.calibHeadPhase() ? "HEAD " : "EYE ")
+                    + std::to_string(t.calibStep() + 1) + "/" + std::to_string(t.calibTotal());
+    if (t.calibPreparing())      msg += "  -  get ready, look at the dot";
+    else if (t.calibHeadPhase()) msg += "  -  turn head toward the dot";
+    else                         msg += "  -  keep head still, look at the dot";
+
+    cv::putText(canvas, msg, cv::Point(10, canvas.rows - 40),
+                cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 255, 255), 2, cv::LINE_AA);
+    cv::putText(canvas, "ESC = cancel calibration", cv::Point(10, canvas.rows - 12),
+                cv::FONT_HERSHEY_SIMPLEX, 0.55, cv::Scalar(220, 220, 220), 1, cv::LINE_AA);
+}
+
+// 语音提示：每一步的注视方向；中文优先，无中文语音时说英文
+static void speakCalibStep(VoiceGuide& voice, const GazeTracker& t)
+{
+    int step = t.calibStep() + 1;
+    if (!t.calibHeadPhase()) {
+        switch (step) {
+        case 1: voice.say(L"眼动标定，第一点。请保持头部不动，注视屏幕中央的圆点。",
+                          L"Eye calibration, point one. Keep your head still and look at the center dot."); break;
+        case 2: voice.say(L"第二点，请向左看。", L"Point two, look left."); break;
+        case 3: voice.say(L"第三点，请向右看。", L"Point three, look right."); break;
+        case 4: voice.say(L"第四点，请向上看。", L"Point four, look up."); break;
+        case 5: voice.say(L"第五点，请向下看。", L"Point five, look down."); break;
+        default: break;
+        }
+    } else {
+        switch (step) {
+        case 1: voice.say(L"眼动标定完成。现在做头部标定，请用头部跟随圆点，眼睛继续看着圆点。第一点，回到中央。",
+                          L"Eye calibration complete. Head calibration: follow the dot with your head. Point one, back to the center."); break;
+        case 2: voice.say(L"第二点，头部向左转。", L"Point two, turn your head left."); break;
+        case 3: voice.say(L"第三点，头部向右转。", L"Point three, turn your head right."); break;
+        case 4: voice.say(L"第四点，头向上抬。", L"Point four, tilt your head up."); break;
+        case 5: voice.say(L"第五点，头向下低。", L"Point five, tilt your head down."); break;
+        default: break;
+        }
+    }
+}
+
 // 找级联分类器目录：优先程序目录 data/haarcascades，其次环境变量 OPENCV_DIR
 static std::string findCascadeDir()
 {
@@ -265,9 +346,16 @@ int main(int argc, char** argv)
     int camIndex = 0;
     bool camSpecified = false;
     std::string videoPath;
-    for (int i = 1; i < argc - 1; i++) {
-        if (std::string(argv[i]) == "--camera") { camIndex = std::atoi(argv[i + 1]); camSpecified = true; }
-        if (std::string(argv[i]) == "--video")  videoPath = argv[i + 1];
+    int maxFrames = 0;          // 0 = 不限制；便于离线视频快速验证
+    bool autoCalib = false;     // --calibrate：启动即进入引导式标定
+    bool loopVideo = false;     // --loop：循环播放视频，便于无摄像头验证标定
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a == "--camera" && i + 1 < argc)      { camIndex = std::atoi(argv[++i]); camSpecified = true; }
+        else if (a == "--video" && i + 1 < argc)  { videoPath = argv[++i]; }
+        else if (a == "--frames" && i + 1 < argc) { maxFrames = std::atoi(argv[++i]); }
+        else if (a == "--calibrate")              { autoCalib = true; }
+        else if (a == "--loop")                   { loopVideo = true; }
     }
 
     GazeTracker tracker;
@@ -277,6 +365,28 @@ int main(int argc, char** argv)
         return 1;
     }
     std::cout << "[INFO] cascades loaded from: " << cascadeDir << "\n";
+
+    // 引导式标定：优先加载已有标定文件，没有则使用自动量程
+    std::string calibPath = "data/calibration.yml";
+    bool calibLoaded = false;
+    const char* calibCandidates[] = {
+        "data/calibration.yml",
+        "../data/calibration.yml",
+        "../../data/calibration.yml",
+    };
+    for (auto p : calibCandidates) {
+        std::ifstream f(p);
+        if (!f.good()) continue;   // 先判断文件是否存在，避免 OpenCV 刷一堆打开失败日志
+        if (tracker.loadCalibration(p)) { calibPath = p; calibLoaded = true; break; }
+    }
+    if (calibLoaded) {
+        const CalibData& cd = tracker.calibration();
+        std::cout << "[CALIB] loaded " << calibPath
+                  << " (eye=" << (cd.eyeValid ? "on" : "off")
+                  << ", head=" << (cd.headValid ? "on" : "off") << ")\n";
+    } else {
+        std::cout << "[CALIB] no calibration.yml yet; using auto-range. Press K to calibrate.\n";
+    }
 
     // ---------- 任务1：摄像头采集 ----------
     cv::VideoCapture cap;
@@ -299,17 +409,110 @@ int main(int argc, char** argv)
     installMenu(winMain);   // 挂菜单栏：文件/模式/帮助
 #endif
 
+    // 语音指导：延迟到首帧检测完成后再初始化，避免影响 OpenCV 并行后端
+    VoiceGuide voice;
+    bool voiceInited = false;
+
+    if (autoCalib) {
+        tracker.startCalibration();
+        std::cout << "[CALIB] auto-start via --calibrate\n";
+    }
+
     GridUI grid;
     PasswordGate gate;
     bool passwordMode = false;
+    int calibCooldown = 0;   // 标定结束后短暂禁止选格，避免残留视线误选
+    int calibToast = 0;      // “标定完成”提示持续时间（帧）
 
     cv::Mat frame;
+    int frameNo = 0;
     while (true) {
         cap >> frame;
-        if (frame.empty()) break;
+        if (frame.empty()) {
+            if (loopVideo && !videoPath.empty()) {   // 离线验证：视频循环播放
+                cap.open(videoPath);
+                if (!cap.isOpened()) break;
+                continue;
+            }
+            break;
+        }
+        if (maxFrames > 0 && frameNo >= maxFrames) break;
+        ++frameNo;
         cv::flip(frame, frame, 1); // 镜像，符合照镜子习惯
 
         TrackResult tr = tracker.process(frame);
+
+        // 首帧检测已完成（OpenCV 并行后端已初始化），此时再初始化 SAPI
+        if (!voiceInited) {
+            voiceInited = true;
+            bool voiceOk = voice.init();
+            if (voiceOk) {
+                std::cout << "[VOICE] SAPI ready (" << (voice.chineseVoice() ? "Chinese" : "English fallback")
+                          << "); V toggles voice\n" << std::flush;
+                if (!autoCalib && voice.enabled())
+                    voice.say(L"语音指导已就绪。按 K 开始标定。", L"Voice guide ready. Press K to calibrate.");
+            } else {
+                std::cout << "[VOICE] SAPI unavailable; voice guide disabled\n" << std::flush;
+            }
+        }
+
+        // 标定完成：打印中心/量程并落盘
+        if (tracker.consumeCalibFinished()) {
+            const CalibData& cd = tracker.calibration();
+            std::cout << "[CALIB] finished: eye "
+                      << (tracker.calibLastEyeOk() ? "OK" : "failed/kept")
+                      << ", head " << (tracker.calibLastHeadOk() ? "OK" : "failed/kept") << "\n";
+            if (cd.eyeValid) {
+                std::cout << "  eye  center=(" << cd.eyeCenter.x << ", " << cd.eyeCenter.y
+                          << ") scale=(" << cd.eyeScale.x << ", " << cd.eyeScale.y << ")\n";
+            }
+            if (cd.headValid) {
+                std::cout << "  head center=(" << cd.headCenter.x << ", " << cd.headCenter.y
+                          << ") scale=(" << cd.headScale.x << ", " << cd.headScale.y << ")\n";
+            }
+            if (tracker.calibrationValid()) {
+                if (tracker.saveCalibration(calibPath))
+                    std::cout << "[CALIB] saved " << calibPath << "\n";
+                else
+                    std::cout << "[CALIB] WARNING: cannot save " << calibPath << "\n";
+            } else {
+                std::cout << "[CALIB] no valid calibration; still using auto-range\n";
+            }
+            std::cout.flush();
+
+            if (tracker.calibLastEyeOk() && tracker.calibLastHeadOk())
+                voice.say(L"标定完成，眼动和头部标定均成功。请回到正前方。",
+                          L"Calibration complete. Eye and head succeeded. Please return to the center.");
+            else if (tracker.calibLastEyeOk())
+                voice.say(L"标定完成，眼动成功，头部未成功。可以按 K 重做。",
+                          L"Calibration complete. Eye succeeded, head failed. Press K to retry.");
+            else if (tracker.calibLastHeadOk())
+                voice.say(L"标定完成，头部成功，眼动未成功。可以按 K 重做。",
+                          L"Calibration complete. Head succeeded, eye failed. Press K to retry.");
+            else
+                voice.say(L"标定失败，请调整坐姿和光线后按 K 重试。",
+                          L"Calibration failed. Adjust your position and lighting, then press K to retry.");
+
+            calibCooldown = 40;
+            calibToast = 75;
+        }
+
+        // 标定分步日志：方便无界面/远程调试时确认当前阶段
+        static int lastCalibStepKey = -1;
+        if (tracker.isCalibrating()) {
+            int k = (tracker.calibHeadPhase() ? 100 : 0) + tracker.calibStep();
+            if (k != lastCalibStepKey) {
+                lastCalibStepKey = k;
+                std::cout << "[CALIB] " << (tracker.calibHeadPhase() ? "HEAD " : "EYE ")
+                          << (tracker.calibStep() + 1) << "/" << tracker.calibTotal()
+                          << (tracker.calibPreparing() ? "  (get ready)" : "") << "\n"
+                          << std::flush;
+                speakCalibStep(voice, tracker);
+            }
+        } else {
+            lastCalibStepKey = -1;
+        }
+
         drawOverlay(frame, tr);
 
         // 单栏布局：九宫格半透明覆盖在视频正中央（底部留状态栏）
@@ -319,9 +522,12 @@ int main(int argc, char** argv)
         layoutGrid(grid, cv::Rect((canvas.cols - gs) / 2,
                                   (canvas.rows - barH - gs) / 2, gs, gs));
 
+        if (calibCooldown > 0) --calibCooldown;
+
         int curR = -1, curC = -1;
-        // 没脸/没眼睛时不选格，避免视线归零后自动"选 5"
-        bool aiming = tr.faceFound && gazeToCell(tr.gaze, curR, curC);
+        // 标定中/冷却期不选格；没脸时不选格，避免视线归零后自动"选 5"
+        bool aiming = !tracker.isCalibrating() && calibCooldown <= 0
+                   && tr.faceFound && gazeToCell(tr.gaze, curR, curC);
         // 简单防抖：连续 3 帧落在同一格才算数
         static int lastR = -1, lastC = -1, same = 0;
         if (aiming && curR == lastR && curC == lastC) same++;
@@ -331,7 +537,7 @@ int main(int argc, char** argv)
         // 调试：眼/头/融合三路数值。head 长期为 0 说明没检到脸或转角项被关掉；
         // ctl 长期在 (-0.15,0.15) 说明还停在待机区，要往格子方向看（或动动头）
         {
-            char dbg[128];
+            char dbg[160];
             snprintf(dbg, sizeof(dbg), "eye=(%.2f,%.2f)  head=(%.2f,%.2f)  ctl=(%.2f,%.2f)%s",
                      tr.gazeEye.x, tr.gazeEye.y, tr.gazeHead.x, tr.gazeHead.y,
                      tr.gaze.x, tr.gaze.y, stable ? "  aiming" : "");
@@ -342,13 +548,30 @@ int main(int argc, char** argv)
                      tracker.poseEnabled() ? (tr.poseFresh ? "on" : "hold") : "off");
             cv::putText(canvas, dbg, cv::Point(10, 106),
                         cv::FONT_HERSHEY_SIMPLEX, 0.55, cv::Scalar(255, 255, 0), 1);
+
+            // 原始值与标定状态：调眼/头标定时看这一行
+            snprintf(dbg, sizeof(dbg), "rawEye=(%.2f,%.2f) rawHead=(%.2f,%.2f) calib=%s voice=%s%s",
+                     tr.rawEye.x, tr.rawEye.y, tr.rawHead.x, tr.rawHead.y,
+                     calibStateName(tracker), voice.enabled() ? "ON" : "OFF",
+                     tracker.isCalibrating() ? "  CALIBRATING" : "");
+            cv::putText(canvas, dbg, cv::Point(10, 128),
+                        cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 220, 220), 1);
+            const CalibData& cd = tracker.calibration();
+            if (cd.eyeValid || cd.headValid) {
+                snprintf(dbg, sizeof(dbg), "eScale=(%.2f,%.2f)  hScale=(%.2f,%.2f)",
+                         cd.eyeScale.x, cd.eyeScale.y, cd.headScale.x, cd.headScale.y);
+                cv::putText(canvas, dbg, cv::Point(10, 148),
+                            cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 220, 220), 1);
+            }
         }
 
         int picked = drawGrid(canvas, grid, curR, curC, stable);
+        if (tracker.isCalibrating())
+            drawCalibration(canvas, grid, tracker);
 
         // ---------- 任务5：密码输入 ----------
         // 宫格数字 1~9 对应密码按键；演示密码为 1234
-        if (picked > 0) {
+        if (picked > 0 && !tracker.isCalibrating()) {
             if (passwordMode) {
                 gate.inputDigit((char)('0' + picked));
                 std::cout << "[KEY] " << picked << "  password=" << gate.entered() << "\n";
@@ -357,63 +580,126 @@ int main(int argc, char** argv)
             }
         }
 
-        // 底部状态栏
-        std::string status = passwordMode ? "Mode: PASSWORD (demo pw = 1234)" : "Mode: GAZE DEMO";
-        if (gate.state() == 1) status += "  >> ACCESS GRANTED";
-        if (gate.state() == 2) status += "  >> WRONG PASSWORD";
-        cv::putText(canvas, status, cv::Point(10, frame.rows - 40),
-                    cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(255, 255, 255), 2);
+        // 底部状态栏（标定中由 drawCalibration 负责提示）
+        if (!tracker.isCalibrating()) {
+            if (calibToast > 0) {
+                cv::putText(canvas, "CALIBRATION FINISHED - see console",
+                            cv::Point(10, frame.rows - 40),
+                            cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(0, 255, 0), 2);
+                --calibToast;
+            } else {
+                std::string status = passwordMode ? "Mode: PASSWORD (demo pw = 1234)" : "Mode: GAZE DEMO";
+                if (gate.state() == 1) status += "  >> ACCESS GRANTED";
+                if (gate.state() == 2) status += "  >> WRONG PASSWORD";
+                cv::putText(canvas, status, cv::Point(10, frame.rows - 40),
+                            cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(255, 255, 255), 2);
 
-        // 已输入的密码用 * 显示
-        std::string mask(gate.entered().size(), '*');
-        mask += std::string(PasswordGate::kLen - gate.entered().size(), '_');
-        cv::putText(canvas, "PIN: " + mask, cv::Point(10, frame.rows - 12),
-                    cv::FONT_HERSHEY_SIMPLEX, 0.9, cv::Scalar(0, 255, 255), 2);
+                // 已输入的密码用 * 显示
+                std::string mask(gate.entered().size(), '*');
+                mask += std::string(PasswordGate::kLen - gate.entered().size(), '_');
+                cv::putText(canvas, "PIN: " + mask, cv::Point(10, frame.rows - 12),
+                            cv::FONT_HERSHEY_SIMPLEX, 0.9, cv::Scalar(0, 255, 255), 2);
+            }
+        }
 
         cv::imshow(winMain, canvas);
         int key = cv::waitKey(30);
 
+        auto toggleVoice = [&]() {
+            voice.toggle();
+            std::cout << "[VOICE] " << (voice.enabled() ? "ON" : "OFF") << "\n";
+            if (voice.enabled())
+                voice.say(L"语音指导已开启。", L"Voice guide on.");
+        };
+
         // 处理菜单命令（菜单过程只记录，真正执行放这里）
 #ifdef _WIN32
         if (g_menuQuit) break;
-        if (g_menuCmd == 1) { gate.clear(); g_menuCmd = 0; }
-        if (g_menuCmd == 2) { passwordMode = !passwordMode; gate.clear(); g_menuCmd = 0; }
-        if (g_menuCmd == 3) {                                    // 切换控制模式
-            tracker.setControlMode(nextCtrl(tracker.controlMode()));
-            std::cout << "[CTRL] " << ctrlName(tracker.controlMode()) << "\n";
+        if (g_menuCmd == 7) { toggleVoice(); g_menuCmd = 0; }
+        if (g_menuCmd == 5) {                                    // 开始引导式标定
+            if (!tracker.isCalibrating()) {
+                tracker.startCalibration();
+                std::cout << "[CALIB] started: 5 eye points, then 5 head points\n";
+            }
             g_menuCmd = 0;
         }
-        if (g_menuCmd == 4) {                                    // 重置头部中立位
-            tracker.resetHeadReference();
-            std::cout << "[HEAD] neutral reference reset\n";
+        if (g_menuCmd == 6) {                                    // 清除标定
+            tracker.clearCalibration();
+            std::remove(calibPath.c_str());
+            std::cout << "[CALIB] cleared; using auto-range\n";
+            voice.say(L"已清除标定，恢复自动量程。", L"Calibration cleared. Using auto range.");
             g_menuCmd = 0;
+        }
+        if (!tracker.isCalibrating()) {
+            if (g_menuCmd == 1) { gate.clear(); g_menuCmd = 0; }
+            if (g_menuCmd == 2) { passwordMode = !passwordMode; gate.clear(); g_menuCmd = 0; }
+            if (g_menuCmd == 3) {                                // 切换控制模式
+                tracker.setControlMode(nextCtrl(tracker.controlMode()));
+                std::cout << "[CTRL] " << ctrlName(tracker.controlMode()) << "\n";
+                g_menuCmd = 0;
+            }
+            if (g_menuCmd == 4) {                                // 重取零位/中立位
+                tracker.recenterCalibration();
+                if (tracker.calibrationValid()) tracker.saveCalibration(calibPath);
+                std::cout << "[CALIB] zero recentered\n";
+                voice.say(L"已重新取零位。", L"Zero position recentered.");
+                g_menuCmd = 0;
+            }
+        } else {
+            g_menuCmd = 0;   // 标定中忽略其它菜单命令
         }
 #endif
 
-        if (key == 27 || key == 'q' || key == 'Q') break;      // ESC/Q 退出
-        if (key == 'r' || key == 'R') gate.clear();             // 重输
-        if (key == 'm' || key == 'M') {                         // 切换 视线/密码 模式
-            passwordMode = !passwordMode;
-            gate.clear();
-        }
-        if (key == 'h' || key == 'H') {                         // 切换控制模式：融合/眼睛/头部
-            tracker.setControlMode(nextCtrl(tracker.controlMode()));
-            std::cout << "[CTRL] " << ctrlName(tracker.controlMode()) << "\n";
-        }
-        if (key == 'c' || key == 'C') {                         // 重新取头部中立位
-            tracker.resetHeadReference();
-            std::cout << "[HEAD] neutral reference reset\n";
-        }
-        if (key == 'p' || key == 'P') {                         // 头部转角项开关（调符号用）
-            tracker.setPoseEnabled(!tracker.poseEnabled());
-            std::cout << "[HEAD] pose term " << (tracker.poseEnabled() ? "ON" : "OFF") << "\n";
-        }
-        // 键盘数字路：与眼控同一入口，方便对比测试（仅密码模式）
-        if (passwordMode && key >= '1' && key <= '9') {
-            gate.inputDigit((char)key);
-            std::cout << "[KEY-kbd] " << (char)key
-                      << "  password=" << gate.entered() << "\n";
+        if (tracker.isCalibrating()) {
+            if (key == 27) {                                     // 标定中 ESC 只取消标定
+                tracker.cancelCalibration();
+                std::cout << "[CALIB] cancelled\n";
+                voice.say(L"已取消标定。", L"Calibration cancelled.");
+            }
+            if (key == 'v' || key == 'V') toggleVoice();         // 标定中也可静音
+            // 标定中忽略其它按键，避免误操作
+        } else {
+            if (key == 27 || key == 'q' || key == 'Q') break;    // ESC/Q 退出
+
+            if (key == 'k' || key == 'K') {                      // 开始引导式标定
+                tracker.startCalibration();
+                std::cout << "[CALIB] started: 5 eye points, then 5 head points\n";
+                std::cout << "[CALIB] EYE phase: keep head still, look at the dot\n";
+            }
+            if (key == 'x' || key == 'X') {                      // 清除标定
+                tracker.clearCalibration();
+                std::remove(calibPath.c_str());
+                std::cout << "[CALIB] cleared; using auto-range\n";
+                voice.say(L"已清除标定，恢复自动量程。", L"Calibration cleared. Using auto range.");
+            }
+            if (key == 'v' || key == 'V') toggleVoice();         // 语音指导开关
+            if (key == 'r' || key == 'R') gate.clear();          // 重输
+            if (key == 'm' || key == 'M') {                      // 切换 视线/密码 模式
+                passwordMode = !passwordMode;
+                gate.clear();
+            }
+            if (key == 'h' || key == 'H') {                      // 切换控制模式：融合/眼睛/头部
+                tracker.setControlMode(nextCtrl(tracker.controlMode()));
+                std::cout << "[CTRL] " << ctrlName(tracker.controlMode()) << "\n";
+            }
+            if (key == 'c' || key == 'C') {                      // 重取零位
+                tracker.recenterCalibration();
+                if (tracker.calibrationValid()) tracker.saveCalibration(calibPath);
+                std::cout << "[CALIB] zero recentered\n";
+                voice.say(L"已重新取零位。", L"Zero position recentered.");
+            }
+            if (key == 'p' || key == 'P') {                      // 头部转角项开关（调符号用）
+                tracker.setPoseEnabled(!tracker.poseEnabled());
+                std::cout << "[HEAD] pose term " << (tracker.poseEnabled() ? "ON" : "OFF") << "\n";
+            }
+            // 键盘数字路：与眼控同一入口，方便对比测试（仅密码模式）
+            if (passwordMode && key >= '1' && key <= '9') {
+                gate.inputDigit((char)key);
+                std::cout << "[KEY-kbd] " << (char)key
+                          << "  password=" << gate.entered() << "\n";
+            }
         }
     }
+    std::cout << "[INFO] processed " << frameNo << " frames\n";
     return 0;
 }
