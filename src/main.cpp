@@ -349,6 +349,7 @@ int main(int argc, char** argv)
     int maxFrames = 0;          // 0 = 不限制；便于离线视频快速验证
     bool autoCalib = false;     // --calibrate：启动即进入引导式标定
     bool loopVideo = false;     // --loop：循环播放视频，便于无摄像头验证标定
+    bool noGui = false;         // --no-gui：不创建窗口/不渲染（CI 冒烟测试、纯算法验证用）
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--camera" && i + 1 < argc)      { camIndex = std::atoi(argv[++i]); camSpecified = true; }
@@ -356,6 +357,7 @@ int main(int argc, char** argv)
         else if (a == "--frames" && i + 1 < argc) { maxFrames = std::atoi(argv[++i]); }
         else if (a == "--calibrate")              { autoCalib = true; }
         else if (a == "--loop")                   { loopVideo = true; }
+        else if (a == "--no-gui")                 { noGui = true; }
     }
 
     GazeTracker tracker;
@@ -404,10 +406,12 @@ int main(int argc, char** argv)
               << (videoPath.empty() ? std::to_string(camIndex) : videoPath) << "\n";
 
     const std::string winMain = "EyeGazePassword";
-    cv::namedWindow(winMain, cv::WINDOW_AUTOSIZE);
+    if (!noGui) {
+        cv::namedWindow(winMain, cv::WINDOW_AUTOSIZE);
 #ifdef _WIN32
-    installMenu(winMain);   // 挂菜单栏：文件/模式/帮助
+        installMenu(winMain);   // 挂菜单栏：文件/模式/帮助
 #endif
+    }
 
     // 语音指导：延迟到首帧检测完成后再初始化，避免影响 OpenCV 并行后端
     VoiceGuide voice;
@@ -443,7 +447,8 @@ int main(int argc, char** argv)
         TrackResult tr = tracker.process(frame);
 
         // 首帧检测已完成（OpenCV 并行后端已初始化），此时再初始化 SAPI
-        if (!voiceInited) {
+        // （--no-gui 的 CI 冒烟测试不初始化语音，避免无人值守时播报）
+        if (!noGui && !voiceInited) {
             voiceInited = true;
             bool voiceOk = voice.init();
             if (voiceOk) {
@@ -602,8 +607,11 @@ int main(int argc, char** argv)
             }
         }
 
-        cv::imshow(winMain, canvas);
-        int key = cv::waitKey(30);
+        int key = -1;
+        if (!noGui) {
+            cv::imshow(winMain, canvas);
+            key = cv::waitKey(30);
+        }
 
         auto toggleVoice = [&]() {
             voice.toggle();

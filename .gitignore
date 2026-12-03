@@ -33,6 +33,13 @@ tools/*.txt
 tools/opencv_*.dll
 tools/probe_build/
 
+# CI grading artifacts (produced by .github/workflows/grade.yml, never commit)
+build.status
+smoke.status
+score.md
+smoke.avi
+__pycache__/
+
 # patent materials (keep local only, not published)
 发明专利-*
 专利草稿-*

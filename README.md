@@ -14,6 +14,35 @@
 | 5 | 密码输入 | 模式下用九宫格数字输入 4 位密码（演示密码 `1234`） | `src/PasswordGate.*` / `main.cpp` |
 | 6 | 扩展手机 App | **未实现**，见 `PROJECT_PLAN.md` 扩展方向 | — |
 
+## 提交你的改进（学生必读：Fork + Pull Request）
+
+本仓库采用 **Fork + Pull Request** 协作方式：你不能直接改主仓库，所有改动必须经教师 Review 后合并。
+
+**提交步骤：**
+
+1. 打开本仓库页面，点右上角 **Fork**，复制一份到你自己的账号；
+2. clone 你自己的 fork，新建分支，分支名用 `学号-姓名-改进点`（如 `2024001-张三-kalman`）；
+3. 在分支上修改代码，本地确认 `Debug | x64`、`Release | x64` 都能编译通过；
+4. push 到你的 fork，回到**你的 fork** 页面按提示 **Compare & pull request**，向原仓库 `main` 发起 PR；
+5. PR 标题写清改了什么，正文按模板勾选提交；
+6. 提交后 **自动评分机器人** 会在 PR 下评论分数；根据评论里的提示继续改进并 push，分数评论会**自动更新**。
+
+> 只有 PR 里的改动参与评分——把文件直接发给老师或用邮箱传代码一律不算。
+
+### 自动评分规则（每次 push 自动运行）
+
+| 评分项 | 满分 | 判定方式 |
+|---|---|---|
+| 编译通过 | 30 | GitHub Actions 上 `Release x64` 编译成功 |
+| 编译警告 | 10 | 0~5 个警告得满分，之后每个扣 1 分 |
+| 冒烟测试 | 30 | `--video data\test.avi --frames 120 --no-gui` 无界面跑通：级联加载成功、处理 ≥10 帧、无 `[ERROR]` |
+| 扩展代码 | 20 | `src/`、`tools/` 新增代码行数（120 行满分，按比例给分） |
+| 文档 | 10 | 更新 README（+5）+ 新增说明/报告类 Markdown（+5） |
+
+- **排行榜**：根目录 [`SCOREBOARD.md`](SCOREBOARD.md) 每天自动更新，按自动分从高到低排名（也可在 Actions → 排行榜 手动刷新）；
+- 自动分只覆盖**客观可测**的部分，建议占总评 **70%**；报告质量、演示、创新性由教师人工评审（30%）；
+- 无意义灌水代码刷行数会在人工 Review 时扣分——PR 里每一行改动教师都能逐行看到。
+
 ## 环境要求
 
 - Visual Studio 2022/2026（含"使用 C++ 的桌面开发"工作负载）
@@ -35,7 +64,8 @@ x64\Debug\EyeGazePassword.exe --video data\headmove.avi --calibrate --frames 700
 ```
 
 > `--calibrate`：启动即进入引导式标定；`--frames N`：只处理 N 帧后退出；
-> `--loop`：循环播放视频（无摄像头时验证标定流程用）。
+> `--loop`：循环播放视频（无摄像头时验证标定流程用）；
+> `--no-gui`：不创建窗口、不渲染，只跑算法管线（GitHub Actions 冒烟测试用）。
 > 用视频播放时若提示缺少 `opencv_videoio_ffmpeg490_64.dll`，把 OpenCV `bin` 下的该 DLL
 > 复制到 exe 同级目录即可。
 
@@ -160,15 +190,23 @@ EyeGazePassword/
 ├── data/test.avi                # 无摄像头时的测试视频
 ├── data/headmove.avi            # 真实人脸 + 平移动作的录像（离线回归用）
 ├── data/calibration.yml         # 引导式标定结果（首次按 K 后生成，可删除）
-├── tools/                       # 离线验证工具（不参与主工程编译）
+├── .github/
+│   ├── workflows/grade.yml       # 自动评分：PR 上编译+冒烟+打分并评论
+│   ├── workflows/leaderboard.yml # 每日生成 SCOREBOARD.md 排行榜
+│   └── pull_request_template.md  # PR 模板（学生提交时填写）
+├── tools/                       # 离线验证 / 评分工具（不参与主工程编译）
 │   ├── probe.cpp                #   跑视频/摄像头，导出 eye/head/ctl 时序 CSV + 统计
-│   └── build_probe.bat          #   单独编译 probe（ASCII 脚本，注意 /MDd 要与调试版 OpenCV 一致）
+│   ├── build_probe.bat          #   单独编译 probe（ASCII 脚本，注意 /MDd 要与调试版 OpenCV 一致）
+│   ├── grade.py                 #   CI 自动评分脚本（编译/警告/冒烟/扩展/文档）
+│   ├── leaderboard.py           #   汇总各 PR 分数 → SCOREBOARD.md
+│   └── make_test_video.py       #   兜底：仓库缺测试视频时生成随机噪声视频
 ├── src/
-│   ├── main.cpp                 # 采集、菜单、九宫格 UI、主循环、按键
+│   ├── main.cpp                 # 采集、菜单、九宫格 UI、主循环、按键（含 --no-gui）
 │   ├── GazeTracker.h/.cpp       # 人脸 + 眼睛 + 瞳孔 + 眼/头双通道 + 融合 + 引导式标定
 │   ├── VoiceGuide.h/.cpp        # Windows SAPI 语音指导（标定步骤播报）
 │   └── PasswordGate.h/.cpp      # 密码缓冲与校验
 ├── PROJECT_PLAN.md              # 项目规划 / 评分点 / 扩展方向（含手机 App）
+├── SCOREBOARD.md                # 自动评分排行榜（GitHub Actions 每日自动更新）
 ├── 眼神密码系统-课设指导书.docx  # 学生指导书（任务书+评分+报告要求）
 └── README.md
 ```
