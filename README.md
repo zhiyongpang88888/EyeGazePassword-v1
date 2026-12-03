@@ -240,3 +240,4 @@ EyeGazePassword/
 - **标定时没有声音**：看控制台 `[VOICE]` 行和调试行 `voice=ON/OFF`。
   `English fallback` 表示系统没装中文语音、自动改用英文；`SAPI unavailable` 表示
   SAPI 初始化失败；也可能是按了 `V` 静音。Windows 语音/音频设备正常即可播报。
+<!-- test/grade-check: �Զ�������·�Լ죨��֤��رգ� -->
