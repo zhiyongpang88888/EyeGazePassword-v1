@@ -14,6 +14,13 @@ from datetime import datetime, timezone
 
 DATA_MARKER = "<!-- auto-grade-data:"
 
+# Windows 本地运行时控制台可能是 cp1252/GBK，中文 print 崩溃，统一切 UTF-8
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
 
 def api_get(path):
     token = os.environ.get("GITHUB_TOKEN", "")
@@ -70,6 +77,9 @@ def main():
 
     rows = []
     for pr in prs:
+        head_ref = ((pr.get("head") or {}).get("ref")) or ""
+        if head_ref.startswith("test/"):
+            continue  # 跳过教师的自检 PR，不进排行榜
         comments = paginate("/repos/{}/issues/{}/comments".format(repo, pr["number"]))
         grade, updated = find_grade(comments)
         rows.append({"pr": pr, "grade": grade, "updated": updated or pr["updated_at"]})

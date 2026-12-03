@@ -18,6 +18,14 @@ import urllib.request
 MARKER = "<!-- auto-grade -->"
 DATA_MARKER = "<!-- auto-grade-data:"
 
+# Windows CI 控制台默认 cp1252/GBK，中文 print 会直接抛 UnicodeEncodeError，
+# 统一把标准输出切到 UTF-8（GitHub 日志按 UTF-8 显示）
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
 # 分项满分
 FULL = {"build": 30, "warn": 10, "smoke": 30, "ext": 20, "doc": 10}
 
