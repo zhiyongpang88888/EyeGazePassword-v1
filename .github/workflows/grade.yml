@@ -1,33 +1,34 @@
-# 自动评分：学生从自己 Fork 发起 PR 后，自动编译 + 冒烟测试 + 打分，并把分数评论到 PR 下。
+# 自动评分（低权限段）：在学生 PR 上编译 + 冒烟测试 + 打分。
 #
-# 安全约定（修改本文件务必遵守）：
-#   1. checkout 使用 persist-credentials: false，token 不写进 .git；
-#   2. 运行学生代码的步骤（编译、冒烟测试）绝不注入 GITHUB_TOKEN；
-#   3. token 只出现在「读取 PR 文件统计」和「发表评论」两个由官方 action 执行的步骤。
+# 安全模型（GitHub 自 2026-12-02 起对公开仓库默认封锁 pull_request_target，
+# 且「pull_request_target + 执行 fork 代码」属于 pwn request 高危模式，故采用
+# 官方推荐的两段式）：
+#   1. 本工作流由 pull_request 触发，GITHUB_TOKEN 只读、不注入任何 secrets，
+#      学生代码在这里执行也接触不到有写权限的凭据；
+#   2. 评分产物 score.md 作为 artifact 上传，由可信的 report.yml
+#      （workflow_run 触发，始终运行默认分支上的版本）读取并评论到 PR。
+# 注意：不要把任何带写权限的 token 放进本文件执行的步骤里。
 name: 自动评分
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
   push:
     branches: [main]
 
 permissions:
   contents: read
-  pull-requests: write
-  issues: write
+  pull-requests: read   # grade.py 读取 PR 文件统计（只读）
 
 jobs:
   grade:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
+      # pull_request 事件默认检出 PR 的 merge commit（含基础分支最新代码）
       - name: Checkout 代码
         uses: actions/checkout@v4
         with:
-          # PR 时取学生 Fork 的 head 提交；push 到 main 时取当前提交
-          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: 配置 MSBuild
@@ -50,7 +51,7 @@ jobs:
         shell: pwsh
         timeout-minutes: 15
         run: |
-          # 编译失败也继续（写入状态文件），由评分脚本统计，保证评论能发出来
+          # 编译失败也继续（写入状态文件），由评分脚本统计，保证评分产物能生成
           $ErrorActionPreference = 'Stop'
           $code = 1
           try {
@@ -97,7 +98,7 @@ jobs:
       - name: 计算分数
         shell: pwsh
         env:
-          # 仅此步骤注入 token：读取 PR 文件统计（read-only 用途）
+          # 只读 token：仅用于读取 PR 文件统计
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -106,23 +107,14 @@ jobs:
           --build-log build.log --build-status build.status
           --smoke-log smoke.log --smoke-status smoke.status
 
-      - name: 发布 / 更新评分评论
-        if: ${{ always() && github.event_name == 'pull_request_target' && hashFiles('score.md') != '' }}
-        uses: actions/github-script@v7
+      # 评分产物交给可信的 report.yml 发布评论（本工作流没有写权限）
+      - name: 上传评分产物
+        if: ${{ hashFiles('score.md') != '' }}
+        uses: actions/upload-artifact@v4
         with:
-          script: |
-            const fs = require('fs');
-            const body = fs.readFileSync('score.md', 'utf8');
-            const marker = '<!-- auto-grade -->';
-            const { owner, repo } = context.repo;
-            const issue_number = context.payload.pull_request.number;
-            const comments = await github.paginate(github.rest.issues.listComments, {
-              owner, repo, issue_number, per_page: 100,
-            });
-            // 同一个 PR 只保留一条评分评论，重复 push 时原地更新，避免刷屏
-            const prev = comments.find(c => c.body && c.body.includes(marker));
-            if (prev) {
-              await github.rest.issues.updateComment({ owner, repo, comment_id: prev.id, body });
-            } else {
-              await github.rest.issues.createComment({ owner, repo, issue_number, body });
-            }
+          name: grade-report
+          path: |
+            score.md
+            build.log
+            smoke.log
+          if-no-files-found: warn

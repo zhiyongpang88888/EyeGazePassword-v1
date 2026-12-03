@@ -1,0 +1,98 @@
+# 发布评分（可信段）：grade.yml 跑完后，由本工作流把分数评论到对应 PR。
+#
+# 为什么这样设计（GitHub 自 2026-12-02 起默认封锁公开仓库的 pull_request_target）：
+#   - 本工作流由 workflow_run 触发，**始终运行默认分支上的版本**，学生改不了它；
+#   - 它只把 grade.yml 上传的 score.md 当「数据」读取，从不执行学生代码；
+#   - 写权限 token（评论用）只存在于本工作流里，与学生代码完全隔离。
+name: 发布评分
+
+on:
+  workflow_run:
+    workflows: [自动评分]   # 必须与 grade.yml 的 name 完全一致
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read            # 下载 grade.yml 上传的 artifact
+  pull-requests: write
+  issues: write            # 评论 API 在 issues 端点上
+
+jobs:
+  comment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout 可信代码
+        uses: actions/checkout@v4
+
+      - name: 下载评分产物
+        uses: actions/download-artifact@v4
+        continue-on-error: true   # 评分段崩溃时下面的步骤会给出友好提示
+        with:
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          name: grade-report
+          path: grade-report
+
+      - name: 发布 / 更新评分评论
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- auto-grade -->';
+            const run = context.payload.workflow_run;
+            const { owner, repo } = context.repo;
+
+            // 只找 head SHA 与本次评分运行匹配的「开放」PR；
+            // push 到 main 的运行匹配不到 PR，直接跳过。
+            const prs = await github.paginate(github.rest.pulls.list, {
+              owner, repo, state: 'open', per_page: 100,
+            });
+            const pr = prs.find(p => p.head.sha === run.head_sha);
+            if (!pr) {
+              await core.summary.addHeading('发布评分', 2)
+                .addRaw('本次评分运行没有匹配的开放 PR，无需评论。').write();
+              return;
+            }
+
+            // 读取评分产物（只当数据读，不执行）
+            const file = 'grade-report/score.md';
+            let body;
+            if (fs.existsSync(file)) {
+              body = fs.readFileSync(file, 'utf8');
+            } else {
+              body = [
+                marker, '',
+                '## 🤖 自动评分未完成', '',
+                `评分工作流已结束但没有评分产物（结论：\`${run.conclusion}\`）。`,
+                `请查看[运行日志](${run.html_url})；若反复出现请联系教师。`, '',
+              ].join('\n');
+            }
+
+            // 防篡改提示：PR 若动了评分脚本/工作流，自动分仅供参考
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner, repo, pull_number: pr.number, per_page: 100,
+            });
+            const tampered = files.filter(f =>
+              f.filename.startsWith('.github/workflows/') || f.filename === 'tools/grade.py');
+            if (tampered.length) {
+              const names = tampered.map(f => '`' + f.filename + '`').join('、');
+              body = body.replace(
+                marker + '\n',
+                marker + '\n\n> ⚠️ **本 PR 修改了评分脚本/工作流（' + names +
+                '），自动分仅供参考，请教师结合 diff 人工核对。**\n'
+              );
+            }
+
+            // 同一 PR 只保留一条评分评论，重复 push 原地更新，避免刷屏
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner, repo, issue_number: pr.number, per_page: 100,
+            });
+            const prev = comments.find(c => c.body && c.body.includes(marker));
+            if (prev) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: prev.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body });
+            }
+            await core.summary.addHeading('发布评分', 2)
+              .addRaw(`已更新 PR #${pr.number} 的评分评论。`).write();
