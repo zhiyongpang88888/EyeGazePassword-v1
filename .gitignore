@@ -10,6 +10,15 @@ Release/
 *.opendb
 *.VC.db
 
+# Android / Gradle build outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.apk
+*.aab
+
 # build artifacts
 *.obj
 *.pdb
