@@ -242,3 +242,16 @@ EyeGazePassword/
 - **标定时没有声音**：看控制台 `[VOICE]` 行和调试行 `voice=ON/OFF`。
   `English fallback` 表示系统没装中文语音、自动改用英文；`SAPI unavailable` 表示
   SAPI 初始化失败；也可能是按了 `V` 静音。Windows 语音/音频设备正常即可播报。
+
+  ## 本次改进说明
+
+- 瞳孔检测改为连通域 + 圆形度打分，ROI 四周各裁 10%。
+- 新增 `calcOpticalFlowPyrLK` 光流辅助跟踪，失败回退 `findPupil`。
+- 新增 C 键/菜单“校准视线中心”，X 键/菜单“清除校准”。
+- 支持无界面冒烟测试：`--video data\test.avi --frames 120 --no-gui`。
+- 源码顶部屏蔽 OpenCV 头文件警告。
+
+## 冒烟测试
+
+```bash
+EyeGazePassword.exe --video data\test.avi --frames 120 --no-gui
