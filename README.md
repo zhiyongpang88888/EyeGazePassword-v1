@@ -1,75 +1,78 @@
-# EyeGazePassword — 眼神密码（C++ 课设 Demo）
+# EyeGazePassword — 眼神密码（C++ / OpenCV 课设）
 
-基于 OpenCV 的最小可运行框架：**摄像头采集 → 人脸检测 → 人眼检测 → 九宫格视线追踪 → 眼神输入密码**。
-故意做得很"糙"，留出大量改进空间，供同学在此基础上扩展（含手机 App 方向）。
+基于 OpenCV 的「摄像头采集 → 人脸检测 → 人眼检测 → 九宫格视线追踪 → 眼神输入密码」系统。
+在原始 Demo 上完成了三项扩展：
+
+1. **眼神标定（E1）**：9 点眼网格标定（3×3 全格，双线性反查表）+ 5 点头标定；
+2. **交互防抖（E4）**：EMA / One-Euro / Kalman 三档滤波 + 迟滞 + 3 帧稳定门 + 驻留 + 眨眼确认 + 选中冷却；
+3. **安卓手机 App（任务 6）**：`android/` 下 Kotlin + OpenCV 工程，既能独立用手机摄像头运行，
+   也能通过局域网连接电脑端（实时画面 + 九宫格 + 密码 + 全部控制按钮）。
+
+---
 
 ## 功能清单（对应任务书）
 
-| # | 任务 | 现状（demo） | 代码位置 |
-|---|------|-------------|---------|
-| 1 | 摄像头采集视频 | `VideoCapture` 打开摄像头/视频文件，镜像显示 | `src/main.cpp` |
+| # | 任务 | 实现 | 代码位置 |
+|---|------|------|---------|
+| 1 | 摄像头采集视频 | `VideoCapture` 打开摄像头/视频文件，镜像显示，自动挑不黑的摄像头 | `src/main.cpp` |
 | 2 | 人脸检测 | Haar 级联 `haarcascade_frontalface_alt2.xml` | `src/GazeTracker.cpp` |
-| 3 | 人眼检测 | 人脸**上半区域**内用 `haarcascade_eye_tree_eyeglasses.xml` | `src/GazeTracker.cpp` |
-| 4 | 视线追踪 + 九宫格 | 瞳孔质心（眼通道）+ 脸框平移/转角（头通道）**融合** → 映射 3×3 格，凝视约 1s 选中；按 `K` 可做 5 点眼 + 5 点头引导式标定 | `src/GazeTracker.cpp` / `main.cpp` |
-| 5 | 密码输入 | 模式下用九宫格数字输入 4 位密码（演示密码 `1234`） | `src/PasswordGate.*` / `main.cpp` |
-| 6 | 扩展手机 App | **未实现**，见 `PROJECT_PLAN.md` 扩展方向 | — |
+| 3 | 人眼检测 | 人脸**上半区域** + `haarcascade_eye_tree_eyeglasses.xml`，OTSU 暗区质心找瞳孔 | `src/GazeTracker.cpp` |
+| 4 | 视线追踪 + 九宫格 | 眼通道 + 头通道（平移 0.7 + 转角 0.3）融合；**9 点眼标定 + 5 点头标定**；三档防抖 + 迟滞 + 驻留/眨眼选中 | `src/GazeTracker.*`、`src/InteractionFilter.*`、`src/main.cpp` |
+| 5 | 密码输入 | 密码模式下用九宫格数字输入 4 位密码（演示密码 `1234`） | `src/PasswordGate.*` / `src/main.cpp` |
+| 6 | 扩展手机 App | 安卓独立模式（Kotlin + OpenCV）＋ 远程模式（连接桌面端 HTTP 桥） | `android/`、`src/NetBridge.*` |
 
-## 提交你的改进（学生必读：Fork + Pull Request）
-
-本仓库采用 **Fork + Pull Request** 协作方式：你不能直接改主仓库，所有改动必须经教师 Review 后合并。
-
-**提交步骤：**
-
-1. 打开本仓库页面，点右上角 **Fork**，复制一份到你自己的账号；
-2. clone 你自己的 fork，新建分支，分支名用 `学号-姓名-改进点`（如 `2024001-张三-kalman`）；
-3. 在分支上修改代码，本地确认 `Debug | x64`、`Release | x64` 都能编译通过；
-4. push 到你的 fork，回到**你的 fork** 页面按提示 **Compare & pull request**，向原仓库 `main` 发起 PR；
-5. PR 标题写清改了什么，正文按模板勾选提交；
-6. 提交后 **自动评分机器人** 会在 PR 下评论分数；根据评论里的提示继续改进并 push，分数评论会**自动更新**。
-
-> 只有 PR 里的改动参与评分——把文件直接发给老师或用邮箱传代码一律不算。
-
-### 自动评分规则（每次 push 自动运行）
-
-| 评分项 | 满分 | 判定方式 |
-|---|---|---|
-| 编译通过 | 30 | GitHub Actions 上 `Release x64` 编译成功 |
-| 编译警告 | 10 | 0~5 个警告得满分，之后每个扣 1 分 |
-| 冒烟测试 | 30 | `--video data\test.avi --frames 120 --no-gui` 无界面跑通：级联加载成功、处理 ≥10 帧、无 `[ERROR]` |
-| 扩展代码 | 20 | `src/`、`tools/` 新增代码行数（120 行满分，按比例给分） |
-| 文档 | 10 | 更新 README（+5）+ 新增说明/报告类 Markdown（+5） |
-
-- **排行榜**：根目录 [`SCOREBOARD.md`](SCOREBOARD.md) 每天自动更新，按自动分从高到低排名（也可在 Actions → 排行榜 手动刷新）；
-- 自动分只覆盖**客观可测**的部分，建议占总评 **70%**；报告质量、演示、创新性由教师人工评审（30%）；
-- 无意义灌水代码刷行数会在人工 Review 时扣分——PR 里每一行改动教师都能逐行看到；
-- **学生第一个 PR 需要教师在 Checks 页点一次 "Approve and run"**（GitHub 对外部贡献者的默认保护，每个学生只此一次）；
-- **不要修改 `.github/workflows/` 和 `tools/grade.py`**：改动会被评分评论自动标记「分数仅供参考」，并作为重点人工核对对象。
+---
 
 ## 环境要求
 
-- Visual Studio 2022/2026（含"使用 C++ 的桌面开发"工作负载）
-- OpenCV 4.x（本机默认路径 `D:\opencv\build`，可用环境变量 `OPENCV_DIR` 覆盖）
-- 一个 USB 摄像头（没有摄像头可用 `--video 文件` 代替）
+- Visual Studio 2022 或 2026（含“使用 C++ 的桌面开发”工作负载）
+- OpenCV 4.x
+  - 本机实际布局：`D:\opencv\opencv2`（`include/`、`lib/`、`bin/`，版本 4.14.0）
+  - 也兼容官方布局：`D:\opencv\build` 或 `D:\opencv\opencv\build`（`x64\vc16\...`，如 4.9.0）
+  - 可用环境变量 `OPENCV_DIR` 覆盖
+- 一个 USB 摄像头（没有摄像头可用 `--video` 播视频）
+- 安卓 App：Android Studio + JDK 17 + Android SDK（真机需要前置摄像头）
 
-## 编译运行
+> 工程文件 `EyeGazePassword.vcxproj` 会自动探测本机 OpenCV 根目录/版本号，并在
+> `v145`（VS 2026）与 `v143`（VS 2022）之间自动选择平台工具集，无需手工改路径。
 
-1. 打开 `EyeGazePassword.sln`
-2. 选择 `Debug | x64`（或 Release），`F5` 运行
-3. 命令行等价方式：
+---
+
+## 编译与运行（Windows）
+
+1. 打开 `EyeGazePassword.sln`，选择 `Debug | x64` 或 `Release | x64`，按 `F5`。
+2. 命令行等价方式（在仓库根目录执行）：
 
 ```bat
-msbuild EyeGazePassword.sln -p:Configuration=Debug -p:Platform=x64
-x64\Debug\EyeGazePassword.exe            :: 打开摄像头 0
-x64\Debug\EyeGazePassword.exe --camera 1 :: 摄像头 1
-x64\Debug\EyeGazePassword.exe --video data\test.avi
-x64\Debug\EyeGazePassword.exe --video data\headmove.avi --calibrate --frames 700 --loop
+msbuild EyeGazePassword.sln -p:Configuration=Release -p:Platform=x64
+
+x64\Release\EyeGazePassword.exe                  :: 摄像头（GUI + 默认开启手机桥 8765）
+x64\Release\EyeGazePassword.exe --camera 1       :: 指定摄像头
+x64\Release\EyeGazePassword.exe --video data\test.avi --loop
+x64\Release\EyeGazePassword.exe --video data\headmove.avi --calibrate --frames 900 --loop
+x64\Release\EyeGazePassword.exe --filter kalman  :: 选择防抖滤波 ema / oneeuro / kalman
+x64\Release\EyeGazePassword.exe --selftest       :: 无界面跑防抖/网格自检（不启动摄像头）
+x64\Release\EyeGazePassword.exe --no-net         :: 关闭手机远程桥
 ```
 
-> `--calibrate`：启动即进入引导式标定；`--frames N`：只处理 N 帧后退出；
-> `--loop`：循环播放视频（无摄像头时验证标定流程用）；
-> `--no-gui`：不创建窗口、不渲染，只跑算法管线（GitHub Actions 冒烟测试用）。
-> 用视频播放时若提示缺少 `opencv_videoio_ffmpeg490_64.dll`，把 OpenCV `bin` 下的该 DLL
-> 复制到 exe 同级目录即可。
+命令行参数：
+
+| 参数 | 作用 |
+|------|------|
+| `--camera N` | 指定摄像头编号；不指定时自动挑选画面不黑的摄像头 |
+| `--video 路径` | 播放视频文件（配合 `--loop` 可循环） |
+| `--frames N` | 只处理 N 帧后退出（自动化测试用） |
+| `--calibrate` | 启动后立即进入 9 点眼 + 5 点头标定 |
+| `--loop` | 视频循环播放 |
+| `--no-gui` | 不创建窗口、不初始化语音、不弹出画面（GitHub Actions 冒烟测试用） |
+| `--filter ema\|oneeuro\|kalman` | 选择防抖滤波器，默认 `oneeuro` |
+| `--selftest` | 运行无界面自检：驻留、迟滞、清零、眨眼、标定禁用、网格 YAML 往返、三滤波有界性 |
+| `--net PORT` | 指定手机远程桥端口（`0` 表示系统分配）；GUI 默认 8765，`--no-gui` 默认关闭 |
+| `--no-net` | 关闭手机远程桥 |
+
+> 启动后控制台会打印 `[NET] phone URL: http://<电脑IP>:8765/`。
+> 如果使用视频播放时提示缺少 `opencv_videoio_ffmpeg4140_64.dll`，工程生成后事件已自动从
+> OpenCV `bin` 复制该 DLL（以及 `opencv_world*.dll`）到 exe 同级目录。
 
 ### 操作按键
 
@@ -79,166 +82,172 @@ x64\Debug\EyeGazePassword.exe --video data\headmove.avi --calibrate --frames 700
 | `M` | 切换「视线演示 / 密码输入」模式 |
 | `R` | 清空已输入密码 |
 | `H` | 切换控制模式：**融合(头+眼)** → 纯眼 → 纯头 |
-| `K` | 开始引导式标定：先眼 5 点、再头 5 点，完成后自动保存 |
+| `K` | 开始引导式标定：先 **9 点眼标定**（3×3 全格），再 5 点头标定，完成后自动保存 |
 | `X` | 清除标定并删除 `data/calibration.yml`，回到自动量程 |
-| `C` | 重取零位（有标定时把当前姿态设为标定中心并保存） |
+| `C` | 重取零位（有标定时把当前姿态设为标定中心并保存；9 点网格整体平移） |
 | `P` | 开关头部「转角项」（若转头方向反了，可先关掉只留平移项） |
+| `F` | 循环切换防抖滤波：EMA → One-Euro → Kalman |
+| `B` | 开关眨眼确认（驻留进度过半后眨眼立即选中） |
 | `V` | 开关语音指导（标定全过程中文优先播报；无中文语音时自动用英文） |
 
-### 引导式眼/头标定（推荐先做一次）
+菜单栏 `模式` 中也有对应的 标定 / 清除标定 / 取零位 / 防抖滤波 / 眨眼确认 菜单项。
 
-自动量程只适合快速演示；正式使用建议先按 `K` 做一次 10 点标定：
+---
 
-1. 坐好、正对屏幕，脸占画面约 1/4~1/3，按 `K`（或菜单 模式 → 开始眼/头引导式标定）。
-2. 准备阶段结束后，按提示分两阶段跟随目标圆点：
-   - **EYE 1/5 ~ 5/5**：头部保持不动，只用眼睛依次看 **中心 → 左 → 右 → 上 → 下**；
-   - **HEAD 1/5 ~ 5/5**：眼睛盯住圆点，用**头部**跟随圆点（转头/俯仰）。
-   每一步都有语音提示（中文优先，无中文语音时自动英文），按 `V` 可随时静音。
-3. 每个点约 0.5s 准备 + 1.3s 采集；圆点外圈的绿色进度环走满即该点完成。
-4. 完成后控制台打印 eye/head 的 center/scale，并自动保存到 `data/calibration.yml`；
-   下次启动自动加载，屏幕左上角调试行显示 `calib=EYE+HEAD`。
-   标定结束有约 1.3s 冷却期，先回到正前方再开始选格，避免残留视线误选。
-5. 标定中按 `ESC` 取消；按 `V` 静音；按 `X` 清除标定并删除文件；按 `C` 以当前姿态重取零位。
-6. 若控制台打印 `failed/kept`，说明该通道幅度太小或眼睛短时丢失：确认按提示动作、
-   光线均匀、脸不要太小，再按 `K` 重做；失败时不会覆盖原有的该通道标定。
+## 一、9 点眼标定 + 5 点头标定（E1）
 
-调试行说明（标定时重点看）：
+正式使用前建议按 `K` 做一次完整标定：
+
+1. 坐好、正对屏幕，脸占画面约 1/4~1/3，光线均匀。
+2. 按 `K`（或菜单 模式 → 开始眼 9 点/头 5 点引导式标定）。
+3. **EYE 1/9 ~ 9/9**：头部保持不动，只用眼睛按九宫格顺序看 **1→2→…→9**：
+   - 每个点约 0.5s 准备 + 1.3s 采集，黄色圆点外圈绿色进度环走满即该点完成；
+   - 每一步有语音提示（中文优先，无中文语音自动英文；按 `V` 可静音）。
+4. **HEAD 1/5 ~ 5/5**：用头部跟随圆点（中心 → 左 → 右 → 上 → 下）。
+5. 完成后控制台打印：
+
+```
+[CALIB] finished: eye OK, head OK
+  eye  center=(...) scale=(...)  [9-point grid, quality=0.xx]
+  head center=(...) scale=(...)
+[CALIB] saved data/calibration.yml
+```
+
+- 眼通道的 9 个点会形成原始眼动空间的 3×3 网格，每帧用 **双线性分片 + 牛顿迭代反解**
+  得到归一化视线 `[-1,1]`，比单组 `center/scale` 更能拟合个人眼球运动的非线性。
+- 标定结束后自动做**单调性校验 + 采样质量门**（`eyeRms <= 0.80` 且行列单调）；
+  若网格扭曲/噪声太大，会自动退回线性 `center/scale` 映射（控制台打印
+  `9-point grid rejected ... using linear center/scale`），不会让坏标定把交互带偏。
+- 标定结果保存在 `data/calibration.yml`（下次启动自动加载，日志显示 `eyeGrid=on/off`）。
+- 标定结束有约 40 帧冷却期，先回到正前方再开始选格。
+- 标定中按 `ESC` 取消；按 `X` 清除标定（删除文件）；按 `C` 以当前姿态重取零位。
+- 换人/换坐姿/换摄像头建议重新标定，或删除 `data/calibration.yml` 回到自动量程。
+
+调试行说明：
 
 - `rawEye=(x,y)` / `rawHead=(x,y)`：未扣偏置、未量程的原始值；标定时应有明显变化；
-- `eScale=(x,y)` / `hScale=(x,y)`：本次标定得到的量程；太小说明动作幅度不够；
-- `calib=AUTO/EYE/HEAD/EYE+HEAD`：当前使用的标定状态。
+- `eye/head/ctl`：眼通道、头通道、融合控制量；`ctl` 长期在 `(-0.15,0.15)` 说明还在待机区；
+- `calib=AUTO/EYE/HEAD/EYE+HEAD`：当前标定状态；9 点网格生效时附带 `gridRms=0.xx`；
+- `eScale/hScale`：标定量程，太小说明动作幅度不够。
 
-标定结果与用户、坐姿、摄像头位置相关；换人或换机器建议重新标定，或删除
-`data/calibration.yml` 回到自动量程。
+---
 
-### 窗口菜单（Win32 菜单栏）
+## 二、交互防抖（E4）
 
-| 菜单项 | 作用 |
-|--------|------|
-| 文件 → 退出 | 关闭程序（等价 ESC） |
-| 模式 → 切换 视线/密码 模式 | 等价 `M` 键 |
-| 模式 → 重置密码 | 等价 `R` 键 |
-| 模式 → 切换控制模式 | 等价 `H` 键（融合 / 纯眼 / 纯头） |
-| 模式 → 重置零位/中立位 | 等价 `C` 键 |
-| 模式 → 开始眼/头引导式标定 | 等价 `K` 键 |
-| 模式 → 清除标定，回到自动量程 | 等价 `X` 键 |
-| 帮助 → 语音指导开关 | 等价 `V` 键 |
-| 帮助 → 关于 | 显示操作提示 |
+防抖分两层，统一由 `src/InteractionFilter.*` 管理：
 
-菜单在 `src/main.cpp` 顶部 `installMenu()` 中用 Win32 API 创建，并子类化
-OpenCV 窗口过程接管 `WM_COMMAND`——扩展菜单项可作为课设的入门练习。
+1. **信号层（`GazeSmoother`）**，按 `F` 循环切换：
+   - **EMA**：指数滑动平均，最简单，恒定滞后；
+   - **One-Euro**（默认）：自适应低通，慢速注视时强平滑压抖动，快速扫视时降低平滑减少滞后；
+   - **Kalman**：匀速模型卡尔曼（x/y 各一维），利用速度先验进一步压噪声。
+2. **判定层（`DwellSelector`）**：
+   - **迟滞阈值**：进入左右/上下列用较大阈值 `0.38`，退出回中列用较小阈值 `0.28`，
+     视线停在格子边界时不会来回跳格；
+   - **3 帧稳定门**：连续 3 帧落在同一格才开始驻留计时；
+   - **驻留选中**：同一格累计约 25 帧（30fps 下约 1 秒）选中，离开该格立即清零；
+   - **眨眼确认**：驻留进度过半后眨眼（连续 2~12 帧找不到瞳孔再睁开）立即选中，
+     按 `B` 可关闭；
+   - **选中冷却**：选中后 8 帧内忽略输入，避免同一次凝视重复触发。
 
-### 界面与玩法
+可复现验证：
 
-界面为**单栏**：整块是视频画面，3×3 九宫格**半透明覆盖在画面正中央**
-（看正前稍偏 = 5，看左上 = 1，方向与屏幕位置一致，所见即所得）。
+```bat
+x64\Release\EyeGazePassword.exe --selftest
+```
 
-**控制量 = 头动 + 眼动融合**（默认 `Fused`，`H` 可切换三种模式）：
+自检覆盖：驻留选中、迟滞保持/回中、离开清零、眨眼确认、丢脸清零、标定中禁用、
+9 点网格 YAML 往返、三种滤波输出有限且有界。
 
-- **头通道**：脸框中心相对中立位的**平移**（主力，权重 0.7）+ 眼中点相对脸框的**转角**
-  （转头方向推断，权重 0.3，`P` 可关）；两项各自做自动量程（有标定时改用标定 center/scale），
-  再按 0.7/0.3 合成为头通道；
-- **眼通道**：瞳孔暗像素质心相对眼框的偏移，同样自动量程（有标定时改用标定 center/scale）；
-- **融合**：`ctl = 0.55 * eye + 0.55 * head`（小角度下世界视线 ≈ 头姿角 + 眼球角），
-  所以"平移头部但眼睛仍盯着同一点"时两通道反向抵消，光标不跑；
-- 画面上从脸框中心射出三条向量：**绿=眼、橙=头、品红=融合**，`C` 重取中立位后全部归零；
-- 调试行依次为：`eyes/pupil` 计数；`eye/head/ctl`；`cell/Ctrl/pose`；
-  `rawEye/rawHead + calib` 状态；已标定时再显示 `eScale/hScale`。
+---
 
-1. 启动后坐在屏幕正前方，保证光线均匀、脸占画面约 1/4~1/3；
-2. **先上下左右多看几圈"热身"**——眼/头通道各带自动量程（历史极值拉伸到 ±1），
-   环视几秒后边缘格子才够得着；`ctl=(x,y)` 长期落在 (-0.15,0.15) 内说明还在待机区；
-3. **盯住某个数字约 1 秒**，格子变绿、进度条走满即选中（控制台打印 `[GAZE] looking at N`）；
-4. 按 `M` 切到密码模式，依次盯 `1 2 3 4`（演示密码），输对显示 `ACCESS GRANTED`；
-5. 视线精度目前很一般——这是故意的，见下方"改进方向"。
+## 三、安卓手机 App（任务 6）
 
-> 未指定 `--camera` 时程序会自动挑选画面不黑的摄像头（0 号常是红外/虚拟摄像头）。
-> 摄像头启动时控制台会打印每个号的亮度，`<- use` 即最终使用的。
+`android/` 是一个完整的 Android Studio 工程（Kotlin + OpenCV 4.14 Maven 依赖），提供两种模式：
 
-### 眼控输入密码测试步骤（演示用）
+### 模式 A：独立运行（手机摄像头）
 
-> 若已按 `K` 完成引导式标定，可跳过第 1 步“热身”；未标定时才依赖自动量程收敛。
+手机横屏、前置摄像头对准自己：
 
-1. **热身**：启动后先上下左右环视几秒，让自动量程生效（看 `gaze=(x,y)` 能到 ±0.4 以上即可）；
-2. **进入密码模式**：按 `M` 键（或菜单 模式 → 切换），底部状态栏变为
-   `Mode: PASSWORD (demo pw = 1234)`；
-3. **校准坐姿**：正视屏幕中央，绿色视线十字应落在画面中心附近；
-   如果十字偏得远，先左右微调坐姿/距离（脸占画面 1/4~1/3 最稳）；
-4. **逐位注视**：把目光依次移到九宫格数字 **1 → 2 → 3 → 4**，每位盯约 1 秒：
-   - 该格变绿、顶部黄色进度条走满；
-   - 控制台打印 `[KEY] 1  password=1`，底部 `PIN: *___` 依次增加；
-5. **输满 4 位**自动校验：
-   - 正确 → 状态栏 `ACCESS GRANTED`；
-   - 错误 → `WRONG PASSWORD`，按 `R`（或菜单 模式 → 重置密码）重输；
-6. **对照键盘路**：密码模式下直接按键盘 `1`~`9` 也能输入（同一入口），
-   便于对比"眼神 vs 键盘"两条路径是否都通。
+- JavaCameraView 取帧 → 与桌面端同构的 Kotlin `GazeTracker`（Haar 人脸/人眼、OTSU 瞳孔、
+  眼/头双通道融合）→ `DwellSelector`（三档滤波 + 迟滞 + 驻留 + 眨眼）→ 九宫格 + 密码校验；
+- 同样支持 **9 点眼 + 5 点头** 引导式标定，结果用 `SharedPreferences + JSON` 保存；
+- 底部按钮：演示/密码、开始/取消/清除标定、切换滤波、眨眼开关、取零位、重置密码、切换控制。
 
-**常见现象**：
-- 只有中间 5 有反应、边缘格够不到 → 没热身/自动量程还没收敛，环视几秒再试；
-- 绿色十字在两格之间抖动 → 把 `main.cpp` 里 `gazeToCell` 的 `dead=0.35` 调大，或坐远一点减少头动；
-- 转头时光标**反向**移动 → 转角项符号问题，按 `P` 关掉转角项（只剩平移项，方向必对），
-  或把 `GazeTracker.cpp` 里 `lastPose_` 的取负号去掉；
-- 十字一直压在最上面一行 → 按 `C` 重新取零位（也可能是真的在往下看）；
-- 想对比头/眼各自贡献 → 按 `H` 在 融合/纯眼/纯头 之间切换，看调试行 `ctl=` 的差异；
-- 以上都是报告里"标定、防抖"改进项（E1/E4）的素材。
+### 模式 B：连接电脑（远程模式）
+
+电脑端 GUI 启动时默认开启 HTTP 桥（端口 8765），控制台打印手机可访问的地址，例如：
+
+```
+[NET] HTTP bridge listening on port 8765
+[NET]   phone URL: http://192.168.1.10:8765/
+```
+
+1. 手机和电脑连接**同一个 Wi-Fi**；
+2. 手机打开 App，点 **「连接电脑（远程模式）」**，输入控制台打印的地址，点「连接」；
+3. 手机页面会显示电脑摄像头实时画面、九宫格高亮、PIN、标定状态，并提供：
+   - 切换 演示/密码、重置密码、开始/取消/清除标定、重取零位；
+   - 切换滤波、眨眼确认、切换控制模式（融合/眼/头）；
+   - 数字键盘 1~9 远程输入密码（需先在密码模式）。
+4. 如果打不开：确认 Windows 防火墙允许该程序访问专用网络，或临时关闭防火墙测试；
+   也可以先在电脑浏览器打开 `http://127.0.0.1:8765/` 确认桥工作正常。
+
+HTTP 接口（也可供其他手机 App / 脚本调用）：
+
+| 接口 | 说明 |
+|------|------|
+| `GET /` | 手机端网页（自适应横竖屏） |
+| `GET /api/status` | 当前状态 JSON：`face/eyes/pupils/gaze/cell/stable/progress/mode/pin/pw/filter/control/calib...` |
+| `GET /api/cmd?c=<cmd>` | 远程指令：`mode`、`reset`、`recenter`、`calib`、`calib_cancel`、`calib_clear`、`filter`、`blink`、`control`、`voice`、`digit1`~`digit9` |
+| `GET /frame.jpg` | 最新一帧 JPEG 快照（由主循环按需编码，无请求时零开销） |
+
+> 本机开发环境未安装 JDK/Android SDK，因此 `android/` 工程未在本机生成 APK；
+> 请在带有 Android Studio 的电脑上打开 `android/` 目录 Sync 后运行（详见 `android/README.md`）。
+> 桌面端的远程网页可直接用手机浏览器访问，不依赖 APK 即可演示。
+
+---
 
 ## 目录结构
 
 ```
 EyeGazePassword/
-├── EyeGazePassword.sln          # VS 解决方案
-├── EyeGazePassword.vcxproj      # 工程（已配好 OpenCV 头文件/库/DLL）
-├── data/haarcascades/           # Haar 级联 xml（从 OpenCV 复制，保证可移植）
-├── data/test.avi                # 无摄像头时的测试视频
-├── data/headmove.avi            # 真实人脸 + 平移动作的录像（离线回归用）
-├── data/calibration.yml         # 引导式标定结果（首次按 K 后生成，可删除）
-├── .github/
-│   ├── workflows/grade.yml       # 自动评分：PR 上编译+冒烟+打分并评论
-│   ├── workflows/leaderboard.yml # 每日生成 SCOREBOARD.md 排行榜
-│   └── pull_request_template.md  # PR 模板（学生提交时填写）
-├── tools/                       # 离线验证 / 评分工具（不参与主工程编译）
-│   ├── probe.cpp                #   跑视频/摄像头，导出 eye/head/ctl 时序 CSV + 统计
-│   ├── build_probe.bat          #   单独编译 probe（ASCII 脚本，注意 /MDd 要与调试版 OpenCV 一致）
-│   ├── grade.py                 #   CI 自动评分脚本（编译/警告/冒烟/扩展/文档）
-│   ├── leaderboard.py           #   汇总各 PR 分数 → SCOREBOARD.md
-│   └── make_test_video.py       #   兜底：仓库缺测试视频时生成随机噪声视频
+├── EyeGazePassword.sln / .vcxproj    # VS 工程（自动探测 OpenCV 4.9/4.14 与 VS 2022/2026）
 ├── src/
-│   ├── main.cpp                 # 采集、菜单、九宫格 UI、主循环、按键（含 --no-gui）
-│   ├── GazeTracker.h/.cpp       # 人脸 + 眼睛 + 瞳孔 + 眼/头双通道 + 融合 + 引导式标定
-│   ├── VoiceGuide.h/.cpp        # Windows SAPI 语音指导（标定步骤播报）
-│   └── PasswordGate.h/.cpp      # 密码缓冲与校验
-├── PROJECT_PLAN.md              # 项目规划 / 评分点 / 扩展方向（含手机 App）
-├── SCOREBOARD.md                # 自动评分排行榜（GitHub Actions 每日自动更新）
-├── 眼神密码系统-课设指导书.docx  # 学生指导书（任务书+评分+报告要求）
+│   ├── main.cpp                      # 采集、菜单、九宫格 UI、主循环、按键、--selftest、远程桥接入
+│   ├── GazeTracker.h/.cpp            # 人脸+人眼+瞳孔、眼/头双通道、融合、9 点/5 点标定
+│   ├── InteractionFilter.h/.cpp      # EMA/One-Euro/Kalman 平滑 + 迟滞/稳定门/驻留/眨眼/冷却
+│   ├── NetBridge.h/.cpp              # WinSock HTTP 桥：手机网页、状态 JSON、远程指令、JPEG 帧
+│   ├── VoiceGuide.h/.cpp             # Windows SAPI 语音指导（标定步骤播报）
+│   └── PasswordGate.h/.cpp           # 密码缓冲与校验
+├── android/                          # 安卓工程（Kotlin + OpenCV）：独立模式 + 连接电脑远程模式
+│   └── README.md
+├── data/
+│   ├── haarcascades/                 # Haar 级联 xml（随仓库）
+│   ├── calibration.yml               # 9 点/5 点标定结果（首次标定后生成，不提交）
+│   ├── test.avi / headmove.avi       # 离线测试视频
+├── tools/                            # 离线探针/评分工具（不参与主工程编译）
+├── .github/workflows/                # CI 自动评分（未修改）
+├── PROJECT_PLAN.md                   # 原项目规划
+├── 初学者详细教程.md
+├── 眼神密码系统-课设指导书.docx
 └── README.md
 ```
 
-## 改进方向（挑 2~3 个做进报告即可）
-
-1. **标定**：已实现 5 点眼 + 5 点头的引导式标定（按 `K`，结果存 `data/calibration.yml`，启动自动加载）；
-   进一步可升级为 9 点/16 点网格标定 + 多项式或查表插值，并区分用户与使用距离；
-2. **视线算法**：~~头部姿态补偿~~（**已做**：脸框平移 + 眼中点转角的简化头通道，与眼通道融合，
-   见 `GazeTracker::estimateHead`）；进一步可改用 dlib 68 点 landmark / MediaPipe FaceMesh
-   或 solvePnP 估计 yaw/pitch 精确补偿；
-3. **防抖与交互**：卡尔曼滤波、眨眼确认（闭眼=回车）、长凝视取消；
-4. **密码安全**：密码改存文件 + SHA-256 加盐哈希，支持修改密码、错误次数锁定；
-5. **UI**：Qt/ImGui 重写界面，支持中文、数字键盘鼠标混合输入；
-6. **手机 App**（任务 6）：算法核心已与 UI 解耦（`GazeTracker` 只吃 `cv::Mat`），可按 `PROJECT_PLAN.md` 中的思路移植到安卓 NDK / 鸿蒙 / iOS。
+---
 
 ## 常见问题
 
-- **打开摄像头失败**：换 `--camera 1`；检查摄像头是否被其他软件占用。
-- **画面全黑但程序没报错**：多半是摄像头号不对（笔记本常有红外/虚拟摄像头占 0 号）。不加参数启动会自动挑不黑的；也可手动 `--camera 1`；Windows 设置 → 隐私 → 相机 也要允许桌面应用访问。
-- **只有 5 能选中、其他数字没反应**：视线量程没热身——启动后环视几秒让自动量程收敛；确认 `ctl=(x,y)` 能超过 ±0.35。
-- **转头时光标朝反方向走**：转角项符号问题，按 `P` 关掉转角项先只用平移项，或去掉 `GazeTracker.cpp` 里 `lastPose_ = -(rel - poseBias_)` 的负号。
-- **光标慢慢漂、坐姿一变就不准**：按 `C` 重新取中立位/零位（脸位置、眼中点结构偏置、瞳孔零位一起重取）。
-- **找不到级联 xml**：把 `data\haarcascades` 拷到 exe 同级目录，或设置 `OPENCV_DIR=D:\opencv\build`。
-- **链接错误 LNK2019 opencv_world…**：确认工程是 **x64**，且 `D:\opencv\build\x64\vc16\lib` 下有对应 `.lib`（改 `vc15`/`vc16` 视你的 OpenCV 而定）。
-- **工具集不匹配**：VS 版本不同可在工程属性 → 常规 → 平台工具集中"重定向解决方案"。
-- **按 K 标定后打印 failed/kept**：该通道动作幅度太小或眼睛/脸短时丢失。
-  看调试行 `rawEye/rawHead` 是否有明显变化、`eScale/hScale` 是否太小；按提示重做。
-- **想恢复自动量程/换人使用**：按 `X` 清除标定（会删除 `data/calibration.yml`），
-  或直接删除该文件后重启。
-- **标定时没有声音**：看控制台 `[VOICE]` 行和调试行 `voice=ON/OFF`。
-  `English fallback` 表示系统没装中文语音、自动改用英文；`SAPI unavailable` 表示
-  SAPI 初始化失败；也可能是按了 `V` 静音。Windows 语音/音频设备正常即可播报。
+- **打不开摄像头 / 画面全黑**：换 `--camera 1`；不加参数会自动挑不黑的摄像头；
+  检查 Windows 设置 → 隐私 → 相机 是否允许桌面应用访问。
+- **只有 5 能选中、边缘格够不到**：先按 `K` 做 9 点标定；未标定时先上下左右环视几秒让自动量程收敛。
+- **格子边界来回跳**：默认已启用迟滞 + 稳定门；可按 `F` 换 One-Euro/Kalman 对比，
+  或在 `InteractionFilter.cpp` 调整 `enter_/exit_`。
+- **转头时光标反向**：按 `P` 关掉头部转角项先只用平移项，或检查 `GazeTracker::estimateHead`
+  中 `lastPose_` 的负号。
+- **标定后打印 failed/kept 或 grid rejected**：动作幅度太小、眼睛短时丢失或采样太抖；
+  看调试行 `rawEye/rawHead` 是否有明显变化，调整坐姿/光线后按 `K` 重做。
+- **标定没有语音**：看控制台 `[VOICE]` 行与调试行 `voice=ON/OFF`；`English fallback` 表示
+  系统没装中文语音自动改用英文；`SAPI unavailable` 表示 SAPI 不可用；也可能按了 `V` 静音。
+- **手机连不上电脑**：确认同一 Wi-Fi、控制台打印的 IP 正确、Windows 防火墙已放行；
+  先用电脑浏览器访问 `http://127.0.0.1:8765/` 自检；端口冲突可加 `--net 8766`。
+- **安卓工程如何编译**：用 Android Studio 打开 `android/`，安装 JDK 17 与 Android SDK Platform 34，
+  连接真机后 Run；详见 `android/README.md`。
