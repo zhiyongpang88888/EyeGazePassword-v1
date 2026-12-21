@@ -12,7 +12,7 @@
 | 3 | 人眼检测 | 人脸**上半区域**内用 `haarcascade_eye_tree_eyeglasses.xml` | `src/GazeTracker.cpp` |
 | 4 | 视线追踪 + 九宫格 | 瞳孔质心（眼通道）+ 脸框平移/转角（头通道）**融合** → 映射 3×3 格，凝视约 1s 选中；按 `K` 可做 5 点眼 + 5 点头引导式标定 | `src/GazeTracker.cpp` / `main.cpp` |
 | 5 | 密码输入 | 模式下用九宫格数字输入 4 位密码（演示密码 `1234`） | `src/PasswordGate.*` / `main.cpp` |
-| 6 | 扩展手机 App | **未实现**，见 `PROJECT_PLAN.md` 扩展方向 | — |
+| 6 | 扩展手机 App | 已新增安卓演示版（`android/`）：启动先显示中文使用说明，前置摄像头 + 5 点标定 + 九宫格 + 密码 `1234` | `android/` |
 
 ## 提交你的改进（学生必读：Fork + Pull Request）
 
@@ -48,7 +48,11 @@
 ## 环境要求
 
 - Visual Studio 2022/2026（含"使用 C++ 的桌面开发"工作负载）
-- OpenCV 4.x（本机默认路径 `D:\opencv\build`，可用环境变量 `OPENCV_DIR` 覆盖）
+- OpenCV 4.x（本机默认路径 `D:\opencv\build` 或 `D:\opencv\opencv490\build`，可用环境变量 `OPENCV_DIR` 覆盖）
+- 可选：**dlib 68 点关键点**（本机 `D:\landmark-deps\dlib-master` + `dlib-build`）。
+  检测到 dlib 时眼睛由 68 点关键点给出（正常 `eyes=2 pupil=2`，比 Haar 稳定）；
+  GitHub Actions 没有 dlib 时自动回退到 Haar 找眼，不影响编译和冒烟测试。
+  模型文件 `data/shape_predictor_68_face_landmarks.dat`（约 95MB）不随仓库提交，需本机自行放置。
 - 一个 USB 摄像头（没有摄像头可用 `--video 文件` 代替）
 
 ## 编译运行
@@ -68,6 +72,7 @@ x64\Debug\EyeGazePassword.exe --video data\headmove.avi --calibrate --frames 700
 > `--calibrate`：启动即进入引导式标定；`--frames N`：只处理 N 帧后退出；
 > `--loop`：循环播放视频（无摄像头时验证标定流程用）；
 > `--no-gui`：不创建窗口、不渲染，只跑算法管线（GitHub Actions 冒烟测试用）。
+> `--windowed`：以窗口模式启动（默认全屏；运行中按 `F` 切换）。
 > 用视频播放时若提示缺少 `opencv_videoio_ffmpeg490_64.dll`，把 OpenCV `bin` 下的该 DLL
 > 复制到 exe 同级目录即可。
 
@@ -84,6 +89,46 @@ x64\Debug\EyeGazePassword.exe --video data\headmove.avi --calibrate --frames 700
 | `C` | 重取零位（有标定时把当前姿态设为标定中心并保存） |
 | `P` | 开关头部「转角项」（若转头方向反了，可先关掉只留平移项） |
 | `V` | 开关语音指导（标定全过程中文优先播报；无中文语音时自动用英文） |
+| `F` | 全屏 / 960×720 窗口切换（默认全屏） |
+
+### 凝视选中与显示改进（本 PR 新增）
+
+- **时间驱动驻留**：凝视约 **0.9 秒**选中（`DWELL_MS = 900`），进度条 = 已凝视时间 / 0.9s，
+  不再依赖帧率（原来 25 帧在低帧率下会变成 1.5~2.5 秒）；
+- **眨眼/短暂丢检宽限**：瞳孔短暂丢失或眨眼时进度**暂停不清零**（宽限 450ms），
+  超过宽限才清零，避免进度条走到一半一眨眼就归零；
+- **切换迟滞**：新格需连续 3 帧出现才切换聚焦格，减少格边界抖动；
+  选中后必须移开视线（离开该格）才能再次选中，并带 200ms 冷却，防止重复选中；
+- **上排 1/2/3 敏感度**：融合后的视线若向上（`y < 0`）额外乘 1.25（`kUpGain`），
+  上排分界线从 0.35 放宽到 0.30（`topDead`）；水平方向和中/下排保持原判定，
+  让 1/2/3 更容易选中，同时保留 0.9s 驻留防误触；
+- **上/下方向量程分开**：标定文件新增 `eyeScaleUpY/eyeScaleDownY`、`headScaleUpY/headScaleDownY`，
+  运行时按视线方向选用；避免向下动作幅度大时把向上的映射压小。旧标定文件没有这些字段时
+  回退到 `eyeScale.y/headScale.y`，按 `K` 重新标定后生效；
+- **头部参考框**：标定看中心点 5 时记录脸框中位数，运行时在画面上画虚线框：
+  脸在框内且大小合适显示绿色 `HEAD OK`，偏出显示橙色 `MOVE HEAD INTO FRAME`，
+  大小不对显示 `MOVE CLOSER / FARTHER`；未标定时显示画面中央默认框；
+- **头部标定量程保护**：HEAD 5 点阶段如果没有明显转头，`headScale` 会落到下限，
+  融合后控制量会被头部噪声拖偏；现在两轴都必须达到 0.03（脸宽）才接受头部标定，
+  启动时若发现头量程过小会自动改用 **EYE ONLY**（按 `H` 可手动切回融合/纯头）；
+- **默认全屏**：启动即全屏显示（`F` 切回 960×720 窗口，`--windowed` 以窗口启动，`--no-gui` 仍可用于 CI）；
+- 标定文件在原有字段上增加可选 `guideX/guideY/guideW/guideH`（旧文件没有时自动忽略），
+  标定结果本身与旧版兼容。
+
+> 提示：全屏与窗口模式的九宫格物理位置不同，切换显示模式后建议重新按 `K` 标定一次。
+
+### 任务 6：安卓 App（`android/`）
+
+- 启动 App 先显示中文《使用说明》，点击 **开始使用** 才打开前置摄像头（视频只在本地处理）；
+- **竖屏 + 全屏预览**：前置摄像头在屏幕上方中央（避免横屏时摄像头在侧边导致标定偏移）；
+  摄像头画面按传感器方向旋转、左右镜像并中心裁剪铺满屏幕，隐藏系统栏并延伸到挖孔区；
+  九宫格由独立覆盖层按**屏幕坐标**绘制（`GazeOverlayView`），不会缩在摄像头帧的小区域里；
+- 5 点标定（中心、左、右、上、下）→ 九宫格约 0.9 秒凝视选中；
+- **切换模式** 进入密码输入，依次选 `1、2、3、4`，正确 `ACCESS GRANTED`、错误 `WRONG PASSWORD`；
+- 底部还有 **取零位 / 重输 / 说明** 按钮；
+- 构建依赖 JDK 17、Android SDK 34，OpenCV 通过 Maven Central 的
+  `org.opencv:opencv:4.9.0` AAR 引入；用 `gradlew.bat assembleDebug` 生成 APK；
+- 详细说明和已知限制见 [`android/README.md`](android/README.md)。
 
 ### 引导式眼/头标定（推荐先做一次）
 
