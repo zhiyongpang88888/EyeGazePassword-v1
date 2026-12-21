@@ -2,6 +2,24 @@
 #include <algorithm>
 #include <cmath>
 
+namespace {
+// 9 点网格合理性：每一行 x 必须从左到右递增，每一列 y 必须从上到下递增。
+// 真实的眼球运动应满足这个单调性；噪声/误检导致的扭曲网格不能让查表生效。
+bool gridSane(const cv::Point2f g[3][3])
+{
+    const float m = 0.004f;
+    for (int r = 0; r < 3; ++r) {
+        if (!(g[r][0].x + m < g[r][1].x && g[r][1].x + m < g[r][2].x))
+            return false;
+    }
+    for (int c = 0; c < 3; ++c) {
+        if (!(g[0][c].y + m < g[1][c].y && g[1][c].y + m < g[2][c].y))
+            return false;
+    }
+    return true;
+}
+} // namespace
+
 bool GazeTracker::load(const std::string& cascadeDir)
 {
     // 人脸级联分类器（OpenCV 自带，训练好的 xml 文件）
@@ -24,7 +42,7 @@ float GazeTracker::autoRange(float v, float& ext, float floorVal, float gain)
 }
 
 // ==================== 引导式标定 ====================
-// 5 点眼标定 + 5 点头标定，每点先用中位数剔除眨眼/误检，再求中心与量程。
+// 9 点眼网格标定（3x3 全格、双线性反查表）+ 5 点头标定，每点先用中位数剔除眨眼/误检。
 // 标定结果存在 data/calibration.yml，下次启动自动加载；按 C 可重取零位，X 清除。
 
 float GazeTracker::medianValue(std::vector<float>& v)
@@ -52,6 +70,103 @@ cv::Point2f GazeTracker::medianPoint(std::vector<cv::Point2f>& v)
     return cv::Point2f(medianValue(xs), medianValue(ys));
 }
 
+float GazeTracker::sampleScatter(const std::vector<cv::Point2f>& v, const cv::Point2f& med)
+{
+    if (v.empty()) return 0.f;
+    double acc = 0.0;
+    for (size_t i = 0; i < v.size(); ++i) {
+        float dx = v[i].x - med.x;
+        float dy = v[i].y - med.y;
+        acc += (double)dx * dx + (double)dy * dy;
+    }
+    return (float)std::sqrt(acc / (double)v.size());
+}
+
+// 单轴三点分段线性映射：knots[0..2] 是标定得到的原始值，对应归一化 -1/0/1。
+static float mapAxis3(float v, float k0, float k1, float k2)
+{
+    const float eps = 1e-4f;
+    float t;
+    if (std::fabs(k1 - k0) > eps && v <= k1)
+        t = (v - k0) / (k1 - k0);
+    else if (std::fabs(k2 - k1) > eps)
+        t = (v - k1) / (k2 - k1);
+    else
+        return 0.f;
+    // 落在哪一段就在哪一段内线性插值到 [-1,1]
+    if (v <= k1) return std::max(-1.f, std::min(1.f, -1.f + t));
+    return std::max(-1.f, std::min(1.f, t));
+}
+
+// 9 点网格反查：在原始眼动空间里找到包含 raw 的四边形分片，
+// 用牛顿迭代解双线性方程 Q(u,v)=raw，再把 (u,v) 换算成归一化 [-1,1]。
+// 找不到有效分片（网格退化/越界）时退回按列、按行的三点分段线性映射。
+cv::Point2f GazeTracker::mapEyeGrid(const cv::Point2f grid[3][3], const cv::Point2f& raw)
+{
+    float inResid = 1e30f, outResid = 1e30f;
+    float inGx = 0.f, inGy = 0.f, outGx = 0.f, outGy = 0.f;
+
+    for (int r = 0; r < 2; ++r) {
+        for (int c = 0; c < 2; ++c) {
+            const cv::Point2f P00 = grid[r][c];
+            const cv::Point2f P01 = grid[r][c + 1];
+            const cv::Point2f P10 = grid[r + 1][c];
+            const cv::Point2f P11 = grid[r + 1][c + 1];
+            const cv::Point2f B = P01 - P00;
+            const cv::Point2f C = P10 - P00;
+            const cv::Point2f D = P11 - P01 - P10 + P00;
+
+            float u = 0.5f, v = 0.5f;
+            for (int it = 0; it < 8; ++it) {
+                cv::Point2f q = P00 + B * u + C * v + D * (u * v);
+                cv::Point2f err = q - raw;
+                cv::Point2f Ju = B + D * v;
+                cv::Point2f Jv = C + D * u;
+                float det = Ju.x * Jv.y - Jv.x * Ju.y;
+                if (std::fabs(det) < 1e-8f) break;
+                float du = (-err.x * Jv.y + Jv.x * err.y) / det;
+                float dv = (-Ju.x * err.y + err.x * Ju.y) / det;
+                u += du;
+                v += dv;
+                if (!std::isfinite(u) || !std::isfinite(v)) { u = 0.5f; v = 0.5f; break; }
+                if (std::fabs(du) + std::fabs(dv) < 1e-5f) break;
+            }
+
+            bool inside = (u >= 0.f && u <= 1.f && v >= 0.f && v <= 1.f);
+            float uc = std::max(0.f, std::min(1.f, u));
+            float vc = std::max(0.f, std::min(1.f, v));
+            cv::Point2f q = P00 + B * uc + C * vc + D * (uc * vc);
+            float resid = (float)cv::norm(q - raw);
+            float gx = (float)c + uc - 1.f;
+            float gy = (float)r + vc - 1.f;
+
+            if (inside) {
+                if (resid < inResid) { inResid = resid; inGx = gx; inGy = gy; }
+            } else if (resid < outResid) {
+                outResid = resid; outGx = gx; outGy = gy;
+            }
+        }
+    }
+
+    if (inResid < 1e29f)
+        return cv::Point2f(std::max(-1.f, std::min(1.f, inGx)),
+                           std::max(-1.f, std::min(1.f, inGy)));
+    if (outResid < 1e29f)
+        return cv::Point2f(std::max(-1.f, std::min(1.f, outGx)),
+                           std::max(-1.f, std::min(1.f, outGy)));
+
+    // 退化兜底：按列均值和行均值各做一次三点分段线性
+    float colX[3], rowY[3];
+    for (int c = 0; c < 3; ++c)
+        colX[c] = (grid[0][c].x + grid[1][c].x + grid[2][c].x) / 3.f;
+    for (int r = 0; r < 3; ++r)
+        rowY[r] = (grid[r][0].y + grid[r][1].y + grid[r][2].y) / 3.f;
+
+    cv::Point2f out(mapAxis3(raw.x, colX[0], colX[1], colX[2]),
+                    mapAxis3(raw.y, rowY[0], rowY[1], rowY[2]));
+    return out;
+}
+
 void GazeTracker::resetUncalibratedRefs()
 {
     // 已标定通道的原始值依赖当前参考零位；重取零位/取消标定时不能把它重置，
@@ -69,10 +184,10 @@ void GazeTracker::startCalibration()
     calibEyeOk_ = false;
     calibHeadOk_ = false;
     calibFreezeRef_ = false;
-    for (int i = 0; i < kCalibSteps; ++i) {
+    for (int i = 0; i < kEyeSteps; ++i)
         calibEyeSamples_[i].clear();
+    for (int i = 0; i < kHeadSteps; ++i)
         calibHeadSamples_[i].clear();
-    }
     smoothGaze_ = cv::Point2f(0.f, 0.f);
     smoothHead_ = cv::Point2f(0.f, 0.f);
     lastCtl_ = cv::Point2f(0.f, 0.f);
@@ -86,10 +201,10 @@ void GazeTracker::cancelCalibration()
     calibPhaseFrames_ = 0;
     calibFinished_ = false;
     calibFreezeRef_ = false;
-    for (int i = 0; i < kCalibSteps; ++i) {
+    for (int i = 0; i < kEyeSteps; ++i)
         calibEyeSamples_[i].clear();
+    for (int i = 0; i < kHeadSteps; ++i)
         calibHeadSamples_[i].clear();
-    }
     if (wasRunning && (!calib_.eyeValid || !calib_.headValid))
         resetUncalibratedRefs();
 }
@@ -112,8 +227,17 @@ void GazeTracker::clearCalibration()
 
 void GazeTracker::recenterCalibration()
 {
-    // 已标定通道：把“当前原始值”当作新的中心，只平移不改变量程
-    if (calib_.eyeValid)  calib_.eyeCenter  = rawEye_;
+    // 已标定通道：把“当前原始值”当作新的中心
+    if (calib_.eyeGridValid) {
+        // 网格标定：整体平移网格，使当前 rawEye_ 映射到 (0,0)，量程不变
+        cv::Point2f delta = rawEye_ - calib_.eyeCenter;
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c)
+                calib_.eyeGrid[r][c] += delta;
+        calib_.eyeCenter = rawEye_;
+    } else if (calib_.eyeValid) {
+        calib_.eyeCenter = rawEye_;
+    }
     if (calib_.headValid) calib_.headCenter = rawHead_;
     // 自动量程通道：重新收敛零位（已标定通道的基准保持不变）
     resetUncalibratedRefs();
@@ -131,18 +255,39 @@ float GazeTracker::calibProgress() const
     return 0.f;
 }
 
+int GazeTracker::calibStep() const
+{
+    int i = calibIndex_;
+    if (i >= kEyeSteps) i -= kEyeSteps;
+    return i < 0 ? 0 : i;
+}
+
+int GazeTracker::calibTotal() const
+{
+    return calibHeadPhase() ? kHeadSteps : kEyeSteps;
+}
+
 void GazeTracker::calibTargetCell(int& r, int& c) const
 {
-    static const int cells[kCalibSteps][2] = {
+    if (calibIndex_ < kEyeSteps) {
+        // 眼相位：按九宫格编号 1..9 逐格走（行优先），目标与屏幕位置一一对应
+        int i = calibIndex_ < 0 ? 0 : calibIndex_;
+        r = i / 3;
+        c = i % 3;
+        return;
+    }
+    static const int headCells[kHeadSteps][2] = {
         {1, 1},  // 中心
         {1, 0},  // 左
         {1, 2},  // 右
         {0, 1},  // 上
         {2, 1},  // 下
     };
-    int i = ((calibIndex_ % kCalibSteps) + kCalibSteps) % kCalibSteps;
-    r = cells[i][0];
-    c = cells[i][1];
+    int i = calibIndex_ - kEyeSteps;
+    if (i < 0) i = 0;
+    if (i >= kHeadSteps) i = kHeadSteps - 1;
+    r = headCells[i][0];
+    c = headCells[i][1];
 }
 
 bool GazeTracker::consumeCalibFinished()
@@ -176,11 +321,11 @@ void GazeTracker::updateCalibration(const cv::Point2f& eye, const cv::Point2f& h
         return;
     }
 
-    // Collect：眼相位只收眼，头相位只收头
-    if (calibIndex_ < kCalibSteps) {
+    // Collect：眼相位（9 点）只收眼，头相位（5 点）只收头
+    if (calibIndex_ < kEyeSteps) {
         if (eyeOk) calibEyeSamples_[calibIndex_].push_back(eye);
     } else {
-        if (headOk) calibHeadSamples_[calibIndex_ - kCalibSteps].push_back(head);
+        if (headOk) calibHeadSamples_[calibIndex_ - kEyeSteps].push_back(head);
     }
 
     if (++calibPhaseFrames_ < kCalibCollectFrames) return;
@@ -188,11 +333,11 @@ void GazeTracker::updateCalibration(const cv::Point2f& eye, const cv::Point2f& h
     // 当前点完成，进入下一点
     ++calibIndex_;
     calibPhaseFrames_ = 0;
-    if (calibIndex_ == kCalibSteps) {
+    if (calibIndex_ == kEyeSteps) {
         // 进入头相位前冻结中立位，否则中立位会跟着头动，量程被吃掉
         calibFreezeRef_ = true;
     }
-    if (calibIndex_ >= 2 * kCalibSteps) {
+    if (calibIndex_ >= kCalibSteps) {
         finishCalibration();
         calibPhase_ = CalibPhase::Idle;
         calibIndex_ = 0;
@@ -209,31 +354,55 @@ void GazeTracker::finishCalibration()
     calibEyeOk_ = false;
     calibHeadOk_ = false;
 
-    // ---- 眼通道 ----
-    cv::Point2f eyeMed[kCalibSteps];
+    // ---- 眼通道：9 点网格（3x3 全格） ----
+    cv::Point2f eyeMed[kEyeSteps];
     bool eyeEnough = true;
-    for (int i = 0; i < kCalibSteps; ++i) {
+    for (int i = 0; i < kEyeSteps; ++i) {
         if ((int)calibEyeSamples_[i].size() < kCalibMinSamples) { eyeEnough = false; break; }
         eyeMed[i] = medianPoint(calibEyeSamples_[i]);
     }
     if (eyeEnough) {
-        float sx = std::max(std::fabs(eyeMed[1].x - eyeMed[0].x),
-                            std::fabs(eyeMed[2].x - eyeMed[0].x));
-        float sy = std::max(std::fabs(eyeMed[3].y - eyeMed[0].y),
-                            std::fabs(eyeMed[4].y - eyeMed[0].y));
-        if (sx >= kMinEyeScale || sy >= kMinEyeScale) {
-            nd.eyeValid  = true;
-            nd.eyeCenter = eyeMed[0];
-            nd.eyeScale  = cv::Point2f(std::max(sx, kMinEyeScale),
-                                       std::max(sy, kMinEyeScale));
+        cv::Point2f g[3][3];
+        float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
+        double scatter = 0.0;
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                int i = r * 3 + c;
+                g[r][c] = eyeMed[i];
+                minX = std::min(minX, g[r][c].x); maxX = std::max(maxX, g[r][c].x);
+                minY = std::min(minY, g[r][c].y); maxY = std::max(maxY, g[r][c].y);
+                scatter += sampleScatter(calibEyeSamples_[i], eyeMed[i]);
+            }
+        }
+        const float spreadX = maxX - minX;
+        const float spreadY = maxY - minY;
+        if (spreadX >= kMinEyeScale * 2.f || spreadY >= kMinEyeScale * 2.f) {
+            // 兼容旧的 center/scale 字段：中心取正中格，量程取半幅
+            nd.eyeCenter = g[1][1];
+            nd.eyeScale = cv::Point2f(std::max(spreadX * 0.5f, kMinEyeScale),
+                                      std::max(spreadY * 0.5f, kMinEyeScale));
+            nd.eyeValid = true;
+            // 质量指标：平均采样离散度 / 量程（无量纲，越小越稳）
+            float sc = (float)(scatter / (double)kEyeSteps);
+            nd.eyeRms = sc / std::max(1e-4f, std::max(nd.eyeScale.x, nd.eyeScale.y));
+
+            // 只有网格单调且足够稳时才启用 9 点查表，否则退回线性映射
+            if (gridSane(g) && nd.eyeRms <= 0.80f) {
+                nd.eyeGridValid = true;
+                for (int r = 0; r < 3; ++r)
+                    for (int c = 0; c < 3; ++c)
+                        nd.eyeGrid[r][c] = g[r][c];
+            } else {
+                nd.eyeGridValid = false;
+            }
             calibEyeOk_ = true;
         }
     }
 
-    // ---- 头通道 ----
-    cv::Point2f headMed[kCalibSteps];
+    // ---- 头通道：5 点求 center/scale ----
+    cv::Point2f headMed[kHeadSteps];
     bool headEnough = true;
-    for (int i = 0; i < kCalibSteps; ++i) {
+    for (int i = 0; i < kHeadSteps; ++i) {
         if ((int)calibHeadSamples_[i].size() < kCalibMinSamples) { headEnough = false; break; }
         headMed[i] = medianPoint(calibHeadSamples_[i]);
     }
@@ -268,6 +437,16 @@ bool GazeTracker::saveCalibration(const std::string& path) const
     fs << "eyeScale"   << calib_.eyeScale;
     fs << "headCenter" << calib_.headCenter;
     fs << "headScale"  << calib_.headScale;
+    fs << "eyeGridValid" << (int)calib_.eyeGridValid;
+    fs << "eyeRms" << calib_.eyeRms;
+    if (calib_.eyeGridValid) {
+        std::vector<cv::Point2f> gp;
+        gp.reserve(kEyeSteps);
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c)
+                gp.push_back(calib_.eyeGrid[r][c]);
+        fs << "eyeGrid" << gp;
+    }
     return true;
 }
 
@@ -285,6 +464,42 @@ bool GazeTracker::loadCalibration(const std::string& path)
     fs["eyeScale"]   >> d.eyeScale;
     fs["headCenter"] >> d.headCenter;
     fs["headScale"]  >> d.headScale;
+
+    // 9 点网格（旧标定文件没有这一段，读不到就保持线性映射）
+    cv::FileNode ng = fs["eyeGridValid"];
+    if (!ng.empty()) {
+        int eg = 0;
+        ng >> eg;
+        d.eyeGridValid = (eg != 0);
+    }
+    cv::FileNode nr = fs["eyeRms"];
+    if (!nr.empty()) nr >> d.eyeRms;
+    cv::FileNode ngrid = fs["eyeGrid"];
+    if (!ngrid.empty()) {
+        std::vector<cv::Point2f> gp;
+        ngrid >> gp;
+        if (gp.size() == (size_t)kEyeSteps) {
+            float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
+            for (int r = 0; r < 3; ++r) {
+                for (int c = 0; c < 3; ++c) {
+                    const cv::Point2f& p = gp[r * 3 + c];
+                    d.eyeGrid[r][c] = p;
+                    minX = std::min(minX, p.x); maxX = std::max(maxX, p.x);
+                    minY = std::min(minY, p.y); maxY = std::max(maxY, p.y);
+                }
+            }
+            if ((maxX - minX) < kMinEyeScale * 2.f && (maxY - minY) < kMinEyeScale * 2.f)
+                d.eyeGridValid = false;   // 量程太小，视为坏文件
+            if (!gridSane(d.eyeGrid))
+                d.eyeGridValid = false;   // 网格扭曲（手改/旧噪声标定）
+        } else {
+            d.eyeGridValid = false;
+        }
+    } else {
+        d.eyeGridValid = false;
+    }
+    if (d.eyeGridValid) d.eyeValid = true;
+
     if (d.eyeValid && (d.eyeScale.x < kMinEyeScale || d.eyeScale.y < kMinEyeScale))
         d.eyeValid = false;
     if (d.headValid && (d.headScale.x < kMinHeadScale || d.headScale.y < kMinHeadScale))
@@ -474,8 +689,14 @@ TrackResult GazeTracker::process(const cv::Mat& frame)
         raw.y = std::max(-1.f, std::min(1.f, raw.y));
         rawEye_ = raw;   // 标定/调试用的未扣偏置原始值
 
-        if (calib_.eyeValid) {
-            // 已标定：raw - 标定中心，再除以标定量程
+        if (calib_.eyeGridValid) {
+            // 9 点网格：双线性反查表，局部非线性也能跟上
+            cv::Point2f m = mapEyeGrid(calib_.eyeGrid, raw);
+            m.x = std::max(-1.f, std::min(1.f, m.x));
+            m.y = std::max(-1.f, std::min(1.f, m.y));
+            smoothGaze_ = smoothGaze_ * 0.6f + m * 0.4f;
+        } else if (calib_.eyeValid) {
+            // 旧版线性标定：raw - 标定中心，再除以标定量程
             float ex = (raw.x - calib_.eyeCenter.x) / calib_.eyeScale.x;
             float ey = (raw.y - calib_.eyeCenter.y) / calib_.eyeScale.y;
             ex = std::max(-1.f, std::min(1.f, ex));

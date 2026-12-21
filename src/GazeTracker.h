@@ -11,8 +11,11 @@ struct EyeInfo {
 // 控制模式：融合（头+眼）/ 只用眼睛 / 只用头部
 enum class ControlMode { Fused = 0, EyeOnly = 1, HeadOnly = 2 };
 
-// 引导式标定结果：把原始通道值线性映射到 [-1,1]
-// 每个通道独立有效，某个通道标定失败时可以保留旧值或退回自动量程
+// 引导式标定结果：
+//   眼通道：9 点网格（3x3）标定，按网格分片做双线性反解，比单一 center/scale 线性映射
+//           更贴合每个人的眼球运动非线性；查表失败时退回 center/scale 线性映射。
+//   头通道：沿用 5 点（中心+上下左右）求 center/scale。
+// 每个通道独立有效，某个通道标定失败时可以保留旧值或退回自动量程。
 struct CalibData {
     bool eyeValid = false;
     bool headValid = false;
@@ -20,6 +23,12 @@ struct CalibData {
     cv::Point2f eyeScale{0.2f, 0.2f};
     cv::Point2f headCenter{0.f, 0.f};
     cv::Point2f headScale{0.1f, 0.1f};
+
+    // 9 点网格：eyeGrid[r][c] 是注视目标 (r,c) 时测到的原始眼动值，
+    // 目标归一化坐标固定为 x = c-1、y = r-1。
+    bool eyeGridValid = false;
+    cv::Point2f eyeGrid[3][3] = {};
+    float eyeRms = 0.f;        // 标定回代 RMS 误差（归一化单位，越小越好）
 };
 
 // 一帧的检测结果
@@ -68,22 +77,24 @@ public:
     void setPoseEnabled(bool on) { poseEnabled_ = on; }
     bool poseEnabled() const { return poseEnabled_; }
 
-    // ---------- 引导式标定（先眼通道 5 点，再头通道 5 点） ----------
+    // ---------- 引导式标定（9 点眼网格 + 5 点头） ----------
     void startCalibration();                 // 按键 K / 菜单
     void cancelCalibration();                // 标定中按 ESC
     bool isCalibrating() const { return calibPhase_ != CalibPhase::Idle; }
     bool calibrationValid() const { return calib_.eyeValid || calib_.headValid; }
     bool hasEyeCalibration() const { return calib_.eyeValid; }
+    bool hasEyeGrid() const { return calib_.eyeGridValid; }
     bool hasHeadCalibration() const { return calib_.headValid; }
     bool calibLastEyeOk() const { return calibEyeOk_; }
     bool calibLastHeadOk() const { return calibHeadOk_; }
-    bool calibHeadPhase() const { return calibIndex_ >= kCalibSteps; }
+    bool calibHeadPhase() const { return calibIndex_ >= kEyeSteps; }
     bool calibPreparing() const { return calibPhase_ == CalibPhase::Prepare; }
-    int calibStep() const { return calibIndex_ % kCalibSteps; }
-    int calibTotal() const { return kCalibSteps; }
+    int calibStep() const;                   // 当前阶段内的 0 基序号
+    int calibTotal() const;                  // 当前阶段总点数（眼 9 / 头 5）
     float calibProgress() const;             // 当前点采集进度 0..1
     void calibTargetCell(int& r, int& c) const;
     bool consumeCalibFinished();
+    float calibEyeRms() const { return calib_.eyeRms; }
 
     void recenterCalibration();              // 按键 C：以当前姿态重取零位
     void clearCalibration();                 // 按键 X：回到自动量程
@@ -106,7 +117,9 @@ private:
 
     // ---------- 引导式标定状态 ----------
     enum class CalibPhase { Idle, Prepare, Settle, Collect };
-    static constexpr int kCalibSteps          = 5;
+    static constexpr int kEyeSteps            = 9;   // 眼：3x3 全部格子
+    static constexpr int kHeadSteps           = 5;   // 头：中心+上下左右
+    static constexpr int kCalibSteps          = kEyeSteps + kHeadSteps;
     static constexpr int kCalibPrepareFrames  = 30;
     static constexpr int kCalibSettleFrames   = 15;
     static constexpr int kCalibCollectFrames  = 40;
@@ -116,7 +129,7 @@ private:
 
     CalibData calib_;
     CalibPhase calibPhase_ = CalibPhase::Idle;
-    int calibIndex_ = 0;                 // 0..2*kCalibSteps-1
+    int calibIndex_ = 0;                 // 0..kEyeSteps-1 眼点；之后为头点
     int calibPhaseFrames_ = 0;
     bool calibFinished_ = false;
     bool calibEyeOk_ = false;            // 本次标定的眼通道是否成功
@@ -124,8 +137,8 @@ private:
     bool calibFreezeRef_ = false;        // 头相位期间冻结中立位，保证幅度可测
     cv::Point2f rawEye_{0.f, 0.f};
     cv::Point2f rawHead_{0.f, 0.f};
-    std::vector<cv::Point2f> calibEyeSamples_[kCalibSteps];
-    std::vector<cv::Point2f> calibHeadSamples_[kCalibSteps];
+    std::vector<cv::Point2f> calibEyeSamples_[kEyeSteps];
+    std::vector<cv::Point2f> calibHeadSamples_[kHeadSteps];
 
     void updateCalibration(const cv::Point2f& eye, const cv::Point2f& head,
                            bool eyeOk, bool headOk);
@@ -133,6 +146,11 @@ private:
     void resetUncalibratedRefs();   // 只重置未标定通道的零位，避免破坏已标定通道
     static float medianValue(std::vector<float>& v);
     static cv::Point2f medianPoint(std::vector<cv::Point2f>& v);
+
+    // 9 点网格映射：原始眼动 -> 归一化 [-1,1]
+    static cv::Point2f mapEyeGrid(const cv::Point2f grid[3][3], const cv::Point2f& raw);
+    // 单点采样离散度（相对中位数的 RMS 距离），用于标定质量评估
+    static float sampleScatter(const std::vector<cv::Point2f>& v, const cv::Point2f& med);
 
     // ---------- 眼通道状态 ----------
     cv::Point2f smoothGaze_{0.f, 0.f};   // 指数滑动平均后的视线
