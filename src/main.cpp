@@ -12,6 +12,7 @@
 #include "GazeTracker.h"
 #include "PasswordGate.h"
 #include "VoiceGuide.h"
+#include "BlinkScanner.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -36,6 +37,7 @@ enum MenuId {
     IDM_CALIB    = 1007,
     IDM_CLEARCAL = 1008,
     IDM_VOICE    = 1009,
+    IDM_BLINK    = 1010,
 };
 
 static LRESULT CALLBACK MenuWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -50,6 +52,7 @@ static LRESULT CALLBACK MenuWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         case IDM_CALIB:    g_menuCmd  = 5;    break;
         case IDM_CLEARCAL: g_menuCmd  = 6;    break;
         case IDM_VOICE:    g_menuCmd  = 7;    break;
+        case IDM_BLINK:    g_menuCmd  = 8;    break;
         case IDM_ABOUT:
             MessageBoxW(hWnd,
                 L"EyeGazePassword 课设 Demo\n\n"
@@ -58,6 +61,7 @@ static LRESULT CALLBACK MenuWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                 L"C 键重取零位，X 键清除标定回到自动量程，V 键开关语音指导。\n"
                 L"默认是「头+眼融合」控制：转头/移头和转眼都能选格；\n"
                 L"H 键切换 融合 / 只用眼睛 / 只用头部。\n"
+                L"B 键切换输入方式：凝视选格 / 眨眼扫描（数字轮播，眨眼确认）。\n"
                 L"演示密码 1234（M 键或菜单切换密码模式）。",
                 L"关于", MB_OK | MB_ICONINFORMATION);
             break;
@@ -83,6 +87,7 @@ static void installMenu(const std::string& title)
     AppendMenuW(hMode, MF_STRING, IDM_RECENTER, L"重置零位/中立位(&C)");
     AppendMenuW(hMode, MF_STRING, IDM_CALIB,    L"开始眼/头引导式标定(&K)");
     AppendMenuW(hMode, MF_STRING, IDM_CLEARCAL, L"清除标定，回到自动量程(&X)");
+    AppendMenuW(hMode, MF_STRING, IDM_BLINK,    L"切换输入方式 凝视/眨眼扫描(&B)");
     AppendMenuW(hMode, MF_STRING, IDM_RESET,    L"重置密码(&R)");
     AppendMenuW(hHelp, MF_STRING, IDM_VOICE,    L"语音指导开关(&V)");
     AppendMenuW(hHelp, MF_STRING, IDM_ABOUT,    L"关于(&A)...");
@@ -105,7 +110,7 @@ static const int kGridN = 3;
 struct GridUI {
     cv::Rect cells[3][3];
     cv::Rect area;          // 整个宫格区域
-    int dwellFrames = 25;   // 凝视多少帧算"选中"（约 1 秒）
+    int dwellFrames = 12;   // 凝视多少帧算"选中"（约 0.4 秒；原 25 帧约 0.8 秒，缩短防眼酸）
     int progress[3][3] = {}; // 每格已凝视帧数
 };
 
@@ -130,10 +135,18 @@ static bool gazeToCell(const cv::Point2f& gaze, int& r, int& c,
     return true;
 }
 
+// 眨眼/短时丢眼时最多宽限的帧数：这期间保持已累积的凝视进度，不清零
+static const int kDwellGraceFrames = 6;
+
 // 画宫格（半透明覆盖在视频上）；返回本帧"选中"的数字（1~9），0 表示没有
-static int drawGrid(cv::Mat& canvas, GridUI& g, int curR, int curC, bool aiming)
+// eyesLost：本帧没检到脸或瞳孔（眨眼/遮挡），此时宽限几帧不清进度，
+// 避免刚盯到一半眨眼就把进度条打回 0、要重新盯满。
+static int drawGrid(cv::Mat& canvas, GridUI& g, int curR, int curC, bool aiming, bool eyesLost)
 {
     static const char* labels[3][3] = { {"1","2","3"}, {"4","5","6"}, {"7","8","9"} };
+    static int lostFrames = 0;
+    if (eyesLost) ++lostFrames; else lostFrames = 0;
+    bool keepProgress = eyesLost && lostFrames <= kDwellGraceFrames;
     int picked = 0;
     for (int r = 0; r < 3; r++) {
         for (int c = 0; c < 3; c++) {
@@ -146,7 +159,7 @@ static int drawGrid(cv::Mat& canvas, GridUI& g, int curR, int curC, bool aiming)
                     for (int i = 0; i < 3; i++)
                         for (int j = 0; j < 3; j++) g.progress[i][j] = 0;
                 }
-            } else {
+            } else if (!keepProgress) {
                 g.progress[r][c] = 0;
             }
 
@@ -175,6 +188,22 @@ static int drawGrid(cv::Mat& canvas, GridUI& g, int curR, int curC, bool aiming)
         }
     }
     return picked;
+}
+
+// 眨眼扫描覆盖层：当前轮到的数字画黄色粗框 + 扫描进度条 + "BLINK!" 提示
+static void drawBlinkScan(cv::Mat& canvas, const GridUI& grid, const BlinkScanner& sc)
+{
+    int idx = sc.scanIndex();
+    cv::Rect cr = grid.cells[idx / 3][idx % 3];
+    cv::rectangle(canvas, cr, cv::Scalar(0, 255, 255), 4);
+    float p = sc.scanProgress();
+    if (p > 0.001f) {
+        cv::rectangle(canvas,
+                      cv::Rect(cr.x + 4, cr.y + 4, (int)((cr.width - 8) * p), 5),
+                      cv::Scalar(0, 200, 255), cv::FILLED);
+    }
+    cv::putText(canvas, "BLINK!", cv::Point(cr.x + 8, cr.y + 34),
+                cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(0, 255, 255), 2);
 }
 
 // 控制模式显示名 / 循环切换
@@ -425,6 +454,8 @@ int main(int argc, char** argv)
     GridUI grid;
     PasswordGate gate;
     bool passwordMode = false;
+    bool blinkMode = false;      // false=凝视选格（默认）；true=眨眼扫描选格（B 键切换）
+    BlinkScanner scanner;        // 眨眼扫描状态机（改进方向 3）
     int calibCooldown = 0;   // 标定结束后短暂禁止选格，避免残留视线误选
     int calibToast = 0;      // “标定完成”提示持续时间（帧）
 
@@ -446,6 +477,11 @@ int main(int argc, char** argv)
 
         TrackResult tr = tracker.process(frame);
 
+        // 瞳孔计数：眨眼扫描与凝视容错都用它（有脸但瞳孔 < 1 视为闭眼/被遮挡）
+        int pupils = 0;
+        for (const auto& e : tr.eyes) if (e.hasPupil) ++pupils;
+        bool eyesLost = !tr.faceFound || pupils < 1;
+
         // 首帧检测已完成（OpenCV 并行后端已初始化），此时再初始化 SAPI
         // （--no-gui 的 CI 冒烟测试不初始化语音，避免无人值守时播报）
         if (!noGui && !voiceInited) {
@@ -463,6 +499,7 @@ int main(int argc, char** argv)
 
         // 标定完成：打印中心/量程并落盘
         if (tracker.consumeCalibFinished()) {
+            scanner.reset();   // 清掉标定期间的眨眼状态，避免结束后误触发
             const CalibData& cd = tracker.calibration();
             std::cout << "[CALIB] finished: eye "
                       << (tracker.calibLastEyeOk() ? "OK" : "failed/kept")
@@ -530,14 +567,15 @@ int main(int argc, char** argv)
         if (calibCooldown > 0) --calibCooldown;
 
         int curR = -1, curC = -1;
-        // 标定中/冷却期不选格；没脸时不选格，避免视线归零后自动"选 5"
-        bool aiming = !tracker.isCalibrating() && calibCooldown <= 0
+        // 标定中/冷却期不选格；没脸时不选格，避免视线归零后自动"选 5"；
+        // 眨眼扫描模式下不跑凝视判格（由 scanner 负责选格）
+        bool aiming = !blinkMode && !tracker.isCalibrating() && calibCooldown <= 0
                    && tr.faceFound && gazeToCell(tr.gaze, curR, curC);
-        // 简单防抖：连续 3 帧落在同一格才算数
+        // 简单防抖：连续 2 帧落在同一格才算数（配合 dwellFrames=12，总停留约 0.42 秒）
         static int lastR = -1, lastC = -1, same = 0;
         if (aiming && curR == lastR && curC == lastC) same++;
         else { same = 0; lastR = curR; lastC = curC; }
-        bool stable = aiming && same >= 3;
+        bool stable = aiming && same >= 2;
 
         // 调试：眼/头/融合三路数值。head 长期为 0 说明没检到脸或转角项被关掉；
         // ctl 长期在 (-0.15,0.15) 说明还停在待机区，要往格子方向看（或动动头）
@@ -548,9 +586,10 @@ int main(int argc, char** argv)
                      tr.gaze.x, tr.gaze.y, stable ? "  aiming" : "");
             cv::putText(canvas, dbg, cv::Point(10, 84),
                         cv::FONT_HERSHEY_SIMPLEX, 0.55, cv::Scalar(255, 255, 0), 1);
-            snprintf(dbg, sizeof(dbg), "cell=(%d,%d)  Ctrl:%s  pose:%s",
+            snprintf(dbg, sizeof(dbg), "cell=(%d,%d)  Ctrl:%s  pose:%s  input:%s",
                      curR, curC, ctrlName(tracker.controlMode()),
-                     tracker.poseEnabled() ? (tr.poseFresh ? "on" : "hold") : "off");
+                     tracker.poseEnabled() ? (tr.poseFresh ? "on" : "hold") : "off",
+                     blinkMode ? "BLINK" : "GAZE");
             cv::putText(canvas, dbg, cv::Point(10, 106),
                         cv::FONT_HERSHEY_SIMPLEX, 0.55, cv::Scalar(255, 255, 0), 1);
 
@@ -570,18 +609,33 @@ int main(int argc, char** argv)
             }
         }
 
-        int picked = drawGrid(canvas, grid, curR, curC, stable);
+        int picked = drawGrid(canvas, grid, curR, curC, stable, eyesLost);
+
+        // 眨眼扫描选格：只推进/判定 scanner，不碰视线数据；标定中不参与
+        int blinkPicked = 0;
+        if (blinkMode && !tracker.isCalibrating()) {
+            bool closed = tr.faceFound && pupils < 1;            // 有脸、找不到瞳孔 = 闭眼
+            blinkPicked = scanner.update(closed, calibCooldown > 0);
+            if (blinkPicked > 0)
+                std::cout << "[BLINK] blink confirmed on " << blinkPicked << "\n";
+        }
+        if (blinkPicked > 0) picked = blinkPicked;
+
         if (tracker.isCalibrating())
             drawCalibration(canvas, grid, tracker);
+        else if (blinkMode)
+            drawBlinkScan(canvas, grid, scanner);
 
         // ---------- 任务5：密码输入 ----------
         // 宫格数字 1~9 对应密码按键；演示密码为 1234
         if (picked > 0 && !tracker.isCalibrating()) {
+            const char* tag = (blinkPicked > 0) ? "[BLINK] " : "[KEY] ";
             if (passwordMode) {
                 gate.inputDigit((char)('0' + picked));
-                std::cout << "[KEY] " << picked << "  password=" << gate.entered() << "\n";
+                std::cout << tag << picked << "  password=" << gate.entered() << "\n";
             } else {
-                std::cout << "[GAZE] looking at " << picked << "\n";
+                std::cout << (blinkPicked > 0 ? "[BLINK] looking at " : "[GAZE] looking at ")
+                          << picked << "\n";
             }
         }
 
@@ -594,6 +648,7 @@ int main(int argc, char** argv)
                 --calibToast;
             } else {
                 std::string status = passwordMode ? "Mode: PASSWORD (demo pw = 1234)" : "Mode: GAZE DEMO";
+                if (blinkMode) status += "  [BLINK SCAN: blink to pick]";
                 if (gate.state() == 1) status += "  >> ACCESS GRANTED";
                 if (gate.state() == 2) status += "  >> WRONG PASSWORD";
                 cv::putText(canvas, status, cv::Point(10, frame.rows - 40),
@@ -653,6 +708,12 @@ int main(int argc, char** argv)
                 voice.say(L"已重新取零位。", L"Zero position recentered.");
                 g_menuCmd = 0;
             }
+            if (g_menuCmd == 8) {                                // 切换输入方式
+                blinkMode = !blinkMode;
+                scanner.reset();
+                std::cout << "[INPUT] " << (blinkMode ? "BLINK SCAN" : "GAZE") << "\n";
+                g_menuCmd = 0;
+            }
         } else {
             g_menuCmd = 0;   // 标定中忽略其它菜单命令
         }
@@ -699,6 +760,11 @@ int main(int argc, char** argv)
             if (key == 'p' || key == 'P') {                      // 头部转角项开关（调符号用）
                 tracker.setPoseEnabled(!tracker.poseEnabled());
                 std::cout << "[HEAD] pose term " << (tracker.poseEnabled() ? "ON" : "OFF") << "\n";
+            }
+            if (key == 'b' || key == 'B') {                      // 凝视 / 眨眼扫描 切换
+                blinkMode = !blinkMode;
+                scanner.reset();
+                std::cout << "[INPUT] " << (blinkMode ? "BLINK SCAN" : "GAZE") << "\n";
             }
             // 键盘数字路：与眼控同一入口，方便对比测试（仅密码模式）
             if (passwordMode && key >= '1' && key <= '9') {
