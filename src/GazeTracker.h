@@ -1,5 +1,55 @@
 #pragma once
 #include <opencv2/opencv.hpp>
+#include <opencv2/objdetect.hpp>   // CascadeClassifier
+#include <opencv2/imgproc.hpp>     // moments
+
+
+// 一维常量速度卡尔曼滤波器：状态 = [位置 p, 速度 v]，测量 = 位置
+// 相比固定权重的指数滑动平均（EMA），它多一个速度状态，能：
+//   1) 预测步用速度提前外推，快速转眼时不易拖尾；
+//   2) 增益随预测不确定度 P 与测量噪声 r 动态变化，抖动大时自动更信预测。
+// q = 过程噪声（调大→跟得快），r = 测量噪声（调大→更平滑）
+class Kalman1D {
+public:
+    Kalman1D(float q = 0.01f, float r = 0.05f) : q_(q), r_(r) { reset(); }
+
+    void reset(float p = 0.f) {
+        p_ = p; v_ = 0.f;
+        p00_ = 1.f; p01_ = 0.f; p10_ = 0.f; p11_ = 1.f;
+        inited_ = false;
+    }
+
+    float update(float z) {
+        if (!inited_) { p_ = z; inited_ = true; return p_; }
+        // 1) 预测：匀速模型 p' = p + v；P = F P Fᵀ + Q，F = [[1,1],[0,1]]
+        p_ = p_ + v_;
+        float a00 = p00_ + p10_ + p01_ + p11_ + q_;
+        float a01 = p01_ + p11_;
+        float a10 = p10_ + p11_;
+        float a11 = p11_ + q_;
+        p00_ = a00; p01_ = a01; p10_ = a10; p11_ = a11;
+        // 2) 更新：测量 z = p，H = [1,0]，S = P00 + r，K = P Hᵀ / S
+        float y = z - p_;
+        float s = p00_ + r_;
+        float k0 = p00_ / s;
+        float k1 = p10_ / s;
+        p_ += k0 * y;
+        v_ += k1 * y;
+        // P = (I - K H) P
+        float o00 = p00_, o01 = p01_;
+        p00_ = (1.f - k0) * p00_;
+        p01_ = (1.f - k0) * p01_;
+        p10_ = p10_ - k1 * o00;
+        p11_ = p11_ - k1 * o01;
+        return p_;
+    }
+
+private:
+    float q_, r_;
+    float p_ = 0.f, v_ = 0.f;
+    float p00_ = 1.f, p01_ = 0.f, p10_ = 0.f, p11_ = 1.f;
+    bool inited_ = false;
+};
 
 // 单只眼睛的检测结果（相对人脸框的坐标）
 struct EyeInfo {
@@ -63,7 +113,11 @@ public:
     ControlMode controlMode() const { return mode_; }
 
     // 把当前姿态设为中立位/零位（按键 C 触发）：脸位置、眼中点结构偏置、瞳孔零位一起重取
-    void resetHeadReference() { headRefInit_ = false; poseBiasInit_ = false; eyeBiasInit_ = false; }
+    // 同时清除人脸锁定，使多人场景下重新锁定当前离镜头最近的人
+    void resetHeadReference() {
+        headRefInit_ = false; poseBiasInit_ = false; eyeBiasInit_ = false;
+        faceLocked_ = false;
+    }
 
     void setPoseEnabled(bool on) { poseEnabled_ = on; }
     bool poseEnabled() const { return poseEnabled_; }
@@ -94,6 +148,14 @@ public:
 private:
     cv::CascadeClassifier faceCascade_;
     cv::CascadeClassifier eyeCascade_;
+
+    // ---------- 多脸目标锁定 ----------
+    // 多人入镜时只跟踪一个人：首次选面积最大（≈离镜头最近）的脸，
+    // 之后每帧选与锁定位置最接近的脸，避免被旁人抢走；目标丢失超过阈值帧才重选。
+    bool faceLocked_ = false;
+    cv::Point2f lockedFaceCenter_{0.f, 0.f};  // 锁定人脸的中心（整幅图像坐标）
+    int faceLostFrames_ = 0;                  // 连续未匹配到锁定目标的帧数
+    static constexpr int kFaceLostReset = 15; // 超过该帧数则放弃锁定、重选最大脸
 
     // 在眼睛 ROI 内找瞳孔（暗区质心）
     bool findPupil(const cv::Mat& gray, const cv::Rect& eyeRoi, cv::Point2f& pupilOut);
@@ -134,8 +196,17 @@ private:
     static float medianValue(std::vector<float>& v);
     static cv::Point2f medianPoint(std::vector<cv::Point2f>& v);
 
+    // ---------- 卡尔曼滤波（替代原指数滑动平均）----------
+    // 眼/头通道各自对 x、y 独立滤波；x/y 互不影响，故各用一个一维滤波器。
+    Kalman1D kalmanEyeX_, kalmanEyeY_;
+    Kalman1D kalmanHeadX_, kalmanHeadY_;
+    void resetKalman() {
+        kalmanEyeX_.reset(); kalmanEyeY_.reset();
+        kalmanHeadX_.reset(); kalmanHeadY_.reset();
+    }
+
     // ---------- 眼通道状态 ----------
-    cv::Point2f smoothGaze_{0.f, 0.f};   // 指数滑动平均后的视线
+    cv::Point2f smoothGaze_{0.f, 0.f};   // 卡尔曼滤波后的视线（原为指数滑动平均）
     cv::Point2f eyeBias_{0.f, 0.f};      // 瞳孔"正前方"零位（眼框几何导致的结构性偏置）
     bool eyeBiasInit_ = false;
     int eyeBiasN_ = 0;                   // 零位收敛期计数（前几个样本不作数）

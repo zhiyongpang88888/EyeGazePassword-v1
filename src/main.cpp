@@ -36,6 +36,7 @@ enum MenuId {
     IDM_CALIB    = 1007,
     IDM_CLEARCAL = 1008,
     IDM_VOICE    = 1009,
+    IDM_HELP     = 1010,
 };
 
 static LRESULT CALLBACK MenuWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -50,6 +51,31 @@ static LRESULT CALLBACK MenuWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         case IDM_CALIB:    g_menuCmd  = 5;    break;
         case IDM_CLEARCAL: g_menuCmd  = 6;    break;
         case IDM_VOICE:    g_menuCmd  = 7;    break;
+        case IDM_HELP:
+            MessageBoxW(hWnd,
+                L"EyeGazePassword 使用帮助\n\n"
+                L"【快速开始】\n"
+                L"1. 坐正面对摄像头，保证光线均匀，尽量避免眼镜反光。\n"
+                L"2. 启动后先上下左右环视几秒，让自动量程收敛；建议按 K 做一次\n"
+                L"   引导式标定（先眼神看 5 点，再转头跟 5 点），结果自动保存。\n"
+                L"3. 注视九宫格中某个数字约 1 秒（进度条攒满）即选中该数字。\n"
+                L"4. 按 M 进入密码模式，依次注视 1→2→3→4 输入演示密码 2345，\n"
+                L"   出现 ACCESS GRANTED 即成功；按 R 清空重输。\n\n"
+                L"【快捷键】\n"
+                L"M 切换 视线演示/密码模式      R 重置密码\n"
+                L"H 切换控制模式（融合/纯眼/纯头）\n"
+                L"K 开始眼+头引导式标定         X 清除标定，回到自动量程\n"
+                L"C 重取零位/中立位（多脸时重新锁定最近的人）\n"
+                L"V 开关语音指导                P 头转角开关\n"
+                L"Backspace 删除最后一位密码    ESC/Q 退出\n\n"
+                L"【常见问题】\n"
+                L"· 光标飘或够不到边缘格：按 K 重新标定，或按 C 重取零位。\n"
+                L"· 画面中有多人：自动锁定离镜头最近的人，按 C 可切换目标。\n"
+                L"· 想先用键盘验证密码：进密码模式后直接敲数字 1~9。\n"
+                L"· 命令行：--camera 1 指定摄像头；--video data\\test.avi 用视频测试；\n"
+                L"  --calibrate --frames 700 --loop 自动标定；--no-gui 无界面运行。",
+                L"显示帮助", MB_OK | MB_ICONINFORMATION);
+            break;
         case IDM_ABOUT:
             MessageBoxW(hWnd,
                 L"EyeGazePassword 课设 Demo\n\n"
@@ -58,7 +84,8 @@ static LRESULT CALLBACK MenuWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                 L"C 键重取零位，X 键清除标定回到自动量程，V 键开关语音指导。\n"
                 L"默认是「头+眼融合」控制：转头/移头和转眼都能选格；\n"
                 L"H 键切换 融合 / 只用眼睛 / 只用头部。\n"
-                L"演示密码 1234（M 键或菜单切换密码模式）。",
+                L"演示密码 2345（M 键或菜单切换密码模式）。\n"
+                L"密码模式下：键盘 1~9 输入，Backspace 删除一位，R 清空重输。",
                 L"关于", MB_OK | MB_ICONINFORMATION);
             break;
         }
@@ -84,6 +111,7 @@ static void installMenu(const std::string& title)
     AppendMenuW(hMode, MF_STRING, IDM_CALIB,    L"开始眼/头引导式标定(&K)");
     AppendMenuW(hMode, MF_STRING, IDM_CLEARCAL, L"清除标定，回到自动量程(&X)");
     AppendMenuW(hMode, MF_STRING, IDM_RESET,    L"重置密码(&R)");
+    AppendMenuW(hHelp, MF_STRING, IDM_HELP,     L"显示帮助(&S)...");
     AppendMenuW(hHelp, MF_STRING, IDM_VOICE,    L"语音指导开关(&V)");
     AppendMenuW(hHelp, MF_STRING, IDM_ABOUT,    L"关于(&A)...");
 
@@ -575,7 +603,7 @@ int main(int argc, char** argv)
             drawCalibration(canvas, grid, tracker);
 
         // ---------- 任务5：密码输入 ----------
-        // 宫格数字 1~9 对应密码按键；演示密码为 1234
+        // 宫格数字 1~9 对应密码按键；演示密码为 2345
         if (picked > 0 && !tracker.isCalibrating()) {
             if (passwordMode) {
                 gate.inputDigit((char)('0' + picked));
@@ -593,7 +621,7 @@ int main(int argc, char** argv)
                             cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(0, 255, 0), 2);
                 --calibToast;
             } else {
-                std::string status = passwordMode ? "Mode: PASSWORD (demo pw = 1234)" : "Mode: GAZE DEMO";
+                std::string status = passwordMode ? "Mode: PASSWORD (demo pw = 2345)" : "Mode: GAZE DEMO";
                 if (gate.state() == 1) status += "  >> ACCESS GRANTED";
                 if (gate.state() == 2) status += "  >> WRONG PASSWORD";
                 cv::putText(canvas, status, cv::Point(10, frame.rows - 40),
@@ -699,6 +727,12 @@ int main(int argc, char** argv)
             if (key == 'p' || key == 'P') {                      // 头部转角项开关（调符号用）
                 tracker.setPoseEnabled(!tracker.poseEnabled());
                 std::cout << "[HEAD] pose term " << (tracker.poseEnabled() ? "ON" : "OFF") << "\n";
+            }
+            // Backspace：删除最后输入的一位（仅密码模式）
+            // OpenCV waitKey 下退格键返回 8；部分环境返回 127，一并兼容
+            if (passwordMode && (key == 8 || key == 127)) {
+                gate.backspace();
+                std::cout << "[KEY-kbd] BACKSPACE  password=" << gate.entered() << "\n";
             }
             // 键盘数字路：与眼控同一入口，方便对比测试（仅密码模式）
             if (passwordMode && key >= '1' && key <= '9') {

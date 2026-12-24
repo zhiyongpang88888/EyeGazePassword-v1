@@ -1,6 +1,7 @@
 #include "GazeTracker.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 bool GazeTracker::load(const std::string& cascadeDir)
 {
@@ -76,6 +77,7 @@ void GazeTracker::startCalibration()
     smoothGaze_ = cv::Point2f(0.f, 0.f);
     smoothHead_ = cv::Point2f(0.f, 0.f);
     lastCtl_ = cv::Point2f(0.f, 0.f);
+    resetKalman();   // 同步清除卡尔曼的历史位置与速度，避免换目标后残留旧速度
 }
 
 void GazeTracker::cancelCalibration()
@@ -108,6 +110,7 @@ void GazeTracker::clearCalibration()
     smoothGaze_ = cv::Point2f(0.f, 0.f);
     smoothHead_ = cv::Point2f(0.f, 0.f);
     lastCtl_ = cv::Point2f(0.f, 0.f);
+    resetKalman();   // 同步清除卡尔曼的历史位置与速度，避免换目标后残留旧速度
 }
 
 void GazeTracker::recenterCalibration()
@@ -120,6 +123,7 @@ void GazeTracker::recenterCalibration()
     smoothGaze_ = cv::Point2f(0.f, 0.f);
     smoothHead_ = cv::Point2f(0.f, 0.f);
     lastCtl_ = cv::Point2f(0.f, 0.f);
+    resetKalman();   // 同步清除卡尔曼的历史位置与速度，避免换目标后残留旧速度
 }
 
 float GazeTracker::calibProgress() const
@@ -255,6 +259,7 @@ void GazeTracker::finishCalibration()
     smoothGaze_ = cv::Point2f(0.f, 0.f);
     smoothHead_ = cv::Point2f(0.f, 0.f);
     lastCtl_ = cv::Point2f(0.f, 0.f);
+    resetKalman();   // 同步清除卡尔曼的历史位置与速度，避免换目标后残留旧速度
 }
 
 bool GazeTracker::saveCalibration(const std::string& path) const
@@ -403,7 +408,7 @@ cv::Point2f GazeTracker::estimateHead(const TrackResult& r, bool& poseFresh, cv:
         float hy = (headRaw.y - calib_.headCenter.y) / calib_.headScale.y;
         hx = std::max(-1.f, std::min(1.f, hx));
         hy = std::max(-1.f, std::min(1.f, hy));
-        smoothHead_ = smoothHead_ * 0.55f + cv::Point2f(hx, hy) * 0.45f;
+        smoothHead_ = cv::Point2f(kalmanHeadX_.update(hx), kalmanHeadY_.update(hy));
         return smoothHead_;
     }
 
@@ -415,7 +420,7 @@ cv::Point2f GazeTracker::estimateHead(const TrackResult& r, bool& poseFresh, cv:
 
     cv::Point2f head(kTransWeight * tx + kPoseWeight * px,
                      kTransWeight * ty + kPoseWeight * py);
-    smoothHead_ = smoothHead_ * 0.55f + head * 0.45f;
+    smoothHead_ = cv::Point2f(kalmanHeadX_.update(head.x), kalmanHeadY_.update(head.y));
     return smoothHead_;
 }
 
@@ -431,6 +436,8 @@ TrackResult GazeTracker::process(const cv::Mat& frame)
     faceCascade_.detectMultiScale(gray, faces, 1.1, 5, 0, cv::Size(80, 80));
     if (faces.empty()) {
         // 丢脸：保持上次输出，调用方靠 faceFound 决定是否选格
+        // 累计丢脸帧数，超过阈值则清除锁定，回来后重新选最近的人
+        if (++faceLostFrames_ > kFaceLostReset) faceLocked_ = false;
         res.gazeEye = smoothGaze_;
         res.gazeHead = smoothHead_;
         res.rawEye = rawEye_;
@@ -440,7 +447,52 @@ TrackResult GazeTracker::process(const cv::Mat& frame)
     }
 
     res.faceFound = true;
-    res.faceBox = faces[0]; // 只取最大/第一张脸
+
+    // ---------- 多脸目标选择：最大脸 + 跨帧锁定 ----------
+    // Haar 的 detectMultiScale 返回顺序不保证，直接取 faces[0] 会随机锁到旁人。
+    // 策略：
+    //   1) 未锁定：选面积最大的脸（近大远小 ≈ 离镜头最近），作为锁定目标；
+    //   2) 已锁定：在所有脸中选中心离上帧锁定位置最近的一张，旁人经过也不跳变；
+    //   3) 锁定目标连续多帧匹配不到：判定其已离开画面，清除锁定重新选。
+    int chosen = 0;
+    auto centerOf = [](const cv::Rect& r) -> cv::Point2f {
+        return cv::Point2f((float)r.x + r.width * 0.5f,
+                           (float)r.y + r.height * 0.5f);
+    };
+
+    if (!faceLocked_) {
+        // 首次/重新锁定：选面积最大的脸
+        size_t bestArea = 0;
+        for (size_t i = 0; i < faces.size(); ++i) {
+            if (faces[i].area() > bestArea) { bestArea = faces[i].area(); chosen = (int)i; }
+        }
+        lockedFaceCenter_ = centerOf(faces[chosen]);
+        faceLocked_ = true;
+        faceLostFrames_ = 0;
+    } else {
+        // 已锁定：找中心离上帧目标最近的脸（用脸宽归一化距离，抗尺度变化）
+        float bestDist = std::numeric_limits<float>::max();
+        for (size_t i = 0; i < faces.size(); ++i) {
+            cv::Point2f c = centerOf(faces[i]);
+            float scale = (float)std::max(1, faces[i].width);
+            float dx = (c.x - lockedFaceCenter_.x) / scale;
+            float dy = (c.y - lockedFaceCenter_.y) / scale;
+            float d = dx * dx + dy * dy;
+            if (d < bestDist) { bestDist = d; chosen = (int)i; }
+        }
+        // 距离过大说明原目标已离开（剩下的都是别人），重选最大脸
+        const float kMaxMatch = 1.2f; // 归一化距离阈值（约 1.2 个脸宽）
+        if (bestDist > kMaxMatch * kMaxMatch) {
+            size_t bestArea = 0;
+            for (size_t i = 0; i < faces.size(); ++i) {
+                if (faces[i].area() > bestArea) { bestArea = faces[i].area(); chosen = (int)i; }
+            }
+            faceLostFrames_ = 0;
+        }
+        lockedFaceCenter_ = centerOf(faces[chosen]);
+    }
+
+    res.faceBox = faces[chosen];
 
     // ---------- 任务3：人眼检测 ----------
     // 眼睛一般在人脸的上半部分，缩小搜索范围可以提速+降误检
@@ -480,7 +532,7 @@ TrackResult GazeTracker::process(const cv::Mat& frame)
             float ey = (raw.y - calib_.eyeCenter.y) / calib_.eyeScale.y;
             ex = std::max(-1.f, std::min(1.f, ex));
             ey = std::max(-1.f, std::min(1.f, ey));
-            smoothGaze_ = smoothGaze_ * 0.6f + cv::Point2f(ex, ey) * 0.4f;
+            smoothGaze_ = cv::Point2f(kalmanEyeX_.update(ex), kalmanEyeY_.update(ey));
         } else {
             // 未标定：沿用“结构零位 + 自动量程”
             // 结构零位：瞳孔在眼框里天生不在正中（眼下睑占掉一截，y 偏置能到 -0.25 左右），
@@ -492,15 +544,19 @@ TrackResult GazeTracker::process(const cv::Mat& frame)
             eyeBias_ = eyeBias_ * (1.f - rate) + raw * rate;
             raw -= eyeBias_;
 
-            // 自动量程 + 指数滑动平均：当前值占 40%，历史占 60%，压掉单帧瞳孔抖动
+            // 自动量程 + 卡尔曼滤波：压掉单帧瞳孔抖动，且快速转眼时不拖尾
             float ex = autoRange(raw.x, extX_, 0.12f, 0.9f);
             float ey = autoRange(raw.y, extY_, 0.12f, 0.9f);
-            smoothGaze_ = smoothGaze_ * 0.6f + cv::Point2f(ex, ey) * 0.4f;
+            smoothGaze_ = cv::Point2f(kalmanEyeX_.update(ex), kalmanEyeY_.update(ey));
         }
     } else {
         // 眼睛偶尔丢检：短时间保持上次视线，超过 15 帧才慢慢回到中心
-        if (++framesLostEyes_ > 15)
+        if (++framesLostEyes_ > 15) {
             smoothGaze_ *= 0.85f;
+            // 长时间丢检后清掉眼滤波器的陈旧速度，重新检出时不会因旧速度“冲”一下
+            kalmanEyeX_.reset(smoothGaze_.x);
+            kalmanEyeY_.reset(smoothGaze_.y);
+        }
     }
     res.rawEye = rawEye_;
     res.gazeEye = smoothGaze_;
