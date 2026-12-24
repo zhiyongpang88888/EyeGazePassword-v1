@@ -22,6 +22,8 @@ data/*.avi
 !data/test.avi
 # per-user guided calibration result (generate with K, clear with X)
 data/calibration.yml
+# per-user password hash (generated on first run with default 1234; delete to reset)
+data/password.txt
 
 # Office temp lock files
 ~$*
