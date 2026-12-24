@@ -299,32 +299,51 @@ bool GazeTracker::findPupil(const cv::Mat& gray, const cv::Rect& eyeRoi, cv::Poi
     cv::Rect roi = eyeRoi & cv::Rect(0, 0, gray.cols, gray.rows);
     if (roi.width < 8 || roi.height < 8) return false;
 
-    // 排除眼框上方 20%（多为眉毛，比瞳孔还暗，会把质心带跑）
-    cv::Rect inner(roi.x, roi.y + roi.height * 2 / 10,
-                   roi.width, roi.height * 8 / 10);
+    // 搜索区域：排除上方 20%（眉毛）、左右各 8%（眼角）、下方 12%（眼袋/脸颊阴影），
+    // 只在眼框中部找瞳孔，减少非瞳孔暗像素进入质心
+    cv::Rect inner(roi.x + roi.width * 8 / 100,
+                   roi.y + roi.height * 20 / 100,
+                   roi.width * 84 / 100, roi.height * 68 / 100);
     inner &= cv::Rect(0, 0, gray.cols, gray.rows);
     if (inner.width < 8 || inner.height < 8) return false;
 
     cv::Mat eye = gray(inner);
     cv::GaussianBlur(eye, eye, cv::Size(5, 5), 0);
 
-    // 自适应阈值：瞳孔/虹膜比皮肤暗很多
+    // Otsu 自适应阈值：瞳孔/虹膜比眼白暗很多
     cv::Mat bin;
     cv::threshold(eye, bin, 0, 255, cv::THRESH_BINARY_INV | cv::THRESH_OTSU);
-
-    // 形态学去掉噪点
     cv::Mat kernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(3, 3));
     cv::morphologyEx(bin, bin, cv::MORPH_OPEN, kernel);
+    cv::morphologyEx(bin, bin, cv::MORPH_CLOSE, kernel);  // 填补瞳孔内部的高光小孔
 
     double darkRatio = cv::countNonZero(bin) / (double)(bin.rows * bin.cols);
-    // 暗像素太少没瞳孔；太多说明阈值把整只眼都判暗了（闭眼/全黑），不可信
-    if (darkRatio < 0.02 || darkRatio > 0.6) return false;
+    // 太少=没检到瞳孔；太多=闭眼/全黑，阈值把整只眼都判暗了，不可信
+    if (darkRatio < 0.01 || darkRatio > 0.6) return false;
 
-    cv::Moments m = cv::moments(bin, true);
-    if (m.m00 < 20.0) return false;
+    // 关键改进：连通域分析取代“全体暗像素质心”。
+    // 睫毛/眼线是细长小碎片，瞳孔+虹膜是最大最圆的暗块；
+    // 用“面积 × 填充率”打分挑出它，避免睫毛把质心拉偏。
+    cv::Mat labels, stats, cents;
+    int nlab = cv::connectedComponentsWithStats(bin, labels, stats, cents);
+    int best = -1;
+    float bestScore = 0.f;
+    for (int i = 1; i < nlab; ++i) {
+        int area = stats.at<int>(i, cv::CC_STAT_AREA);
+        int w = stats.at<int>(i, cv::CC_STAT_WIDTH);
+        int h = stats.at<int>(i, cv::CC_STAT_HEIGHT);
+        if (area < 8) continue;
+        float fill = (float)area / (float)(w * h);   // 填充率：圆形接近 1，细长条很小
+        float aspect = (float)std::max(w, h) / (float)std::max(1, std::min(w, h));
+        if (aspect > 3.5f) continue;                  // 太细长 = 睫毛/眼线
+        float score = area * fill;
+        if (score > bestScore) { bestScore = score; best = i; }
+    }
+    if (best < 0) return false;
 
-    pupilOut.x = inner.x + (float)(m.m10 / m.m00);
-    pupilOut.y = inner.y + (float)(m.m01 / m.m00);
+    // 用最大连通域的质心作为瞳孔中心（坐标相对 inner）
+    pupilOut.x = inner.x + (float)cents.at<double>(best, 0);
+    pupilOut.y = inner.y + (float)cents.at<double>(best, 1);
     return true;
 }
 
@@ -480,7 +499,7 @@ TrackResult GazeTracker::process(const cv::Mat& frame)
             float ey = (raw.y - calib_.eyeCenter.y) / calib_.eyeScale.y;
             ex = std::max(-1.f, std::min(1.f, ex));
             ey = std::max(-1.f, std::min(1.f, ey));
-            smoothGaze_ = smoothGaze_ * 0.6f + cv::Point2f(ex, ey) * 0.4f;
+            smoothGaze_ = smoothGaze_ * 0.75f + cv::Point2f(ex, ey) * 0.25f;  // 加重历史权重，压单帧抖动
         } else {
             // 未标定：沿用“结构零位 + 自动量程”
             // 结构零位：瞳孔在眼框里天生不在正中（眼下睑占掉一截，y 偏置能到 -0.25 左右），
@@ -492,15 +511,17 @@ TrackResult GazeTracker::process(const cv::Mat& frame)
             eyeBias_ = eyeBias_ * (1.f - rate) + raw * rate;
             raw -= eyeBias_;
 
-            // 自动量程 + 指数滑动平均：当前值占 40%，历史占 60%，压掉单帧瞳孔抖动
+            // 自动量程 + 指数滑动平均：当前值占 25%，历史占 75%，压掉单帧瞳孔抖动
             float ex = autoRange(raw.x, extX_, 0.12f, 0.9f);
             float ey = autoRange(raw.y, extY_, 0.12f, 0.9f);
-            smoothGaze_ = smoothGaze_ * 0.6f + cv::Point2f(ex, ey) * 0.4f;
+            smoothGaze_ = smoothGaze_ * 0.75f + cv::Point2f(ex, ey) * 0.25f;
         }
     } else {
-        // 眼睛偶尔丢检：短时间保持上次视线，超过 15 帧才慢慢回到中心
-        if (++framesLostEyes_ > 15)
-            smoothGaze_ *= 0.85f;
+        // 眼睛偶尔丢检：短时间保持上次视线，超过 25 帧才慢慢回到中心
+        // 往上看时上眼睑会遮挡瞳孔导致眼检丢失，衰减太快的话 1s 凝视还没完成
+        // 视线就缩回待机区（典型症状：1/2/3 难选中），所以阈值和衰减都放慢
+        if (++framesLostEyes_ > 25)
+            smoothGaze_ *= 0.92f;
     }
     res.rawEye = rawEye_;
     res.gazeEye = smoothGaze_;
@@ -529,8 +550,9 @@ TrackResult GazeTracker::process(const cv::Mat& frame)
                           kEyeWeight * res.gazeEye.y  + kHeadWeight * res.gazeHead.y);
         break;
     }
-    ctl.x = std::max(-1.f, std::min(1.f, ctl.x));
-    ctl.y = std::max(-1.f, std::min(1.f, ctl.y));
+    // 输出增益：把偏小的融合控制量放大到九宫格可达范围，再做 ±1 裁剪
+    ctl.x = std::max(-1.f, std::min(1.f, ctl.x * kOutputGain));
+    ctl.y = std::max(-1.f, std::min(1.f, ctl.y * kOutputGain));
     lastCtl_ = ctl;
     res.gaze = ctl;
     return res;

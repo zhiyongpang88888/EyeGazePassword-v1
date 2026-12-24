@@ -46,12 +46,22 @@ struct TrackResult {
 class GazeTracker {
 public:
     // 融合权重：两者相关运动时约等于把眼睛量程原样保留，单独用某一通道时仍够得着边缘格
+    // 【觉得眼睛不准时的调法】下面两数之和建议保持 1.1 左右：
+    //   想更依赖头（眼检不准/光线差）→ kEyeWeight 调小、kHeadWeight 调大，如 0.40 / 0.70
+    //   想更依赖眼（标定准/光线好）  → kEyeWeight 调大、kHeadWeight 调小，如 0.70 / 0.40
+    //   按 H 键可在 融合/纯眼/纯头 间切换，先观察哪路更准再定权重。
+    // 注意：改权重会改变 ctl 幅度，若边缘格又够不着，同步调下面的 kOutputGain。
     static constexpr float kEyeWeight  = 0.55f;
     static constexpr float kHeadWeight = 0.55f;
 
     // 头通道内部：平移是主力（信噪比高），转角项只有脸宽的百分之几，只当辅助
     static constexpr float kTransWeight = 0.70f;
     static constexpr float kPoseWeight  = 0.30f;
+
+    // 融合输出增益：实际使用中眼/头两通道很难同时拉满，融合后的 ctl 常年只有
+    // 0.1~0.25，够不到九宫格 0.25~0.35 的死区。整体乘一个增益把它拉到可达范围，
+    // 代价是光标灵敏度变高、抖动稍大。嫌灵敏可调小，边缘格仍够不着可调大。
+    static constexpr float kOutputGain = 1.8f;
 
     // cascadeDir: haarcascade xml 文件所在目录
     bool load(const std::string& cascadeDir);

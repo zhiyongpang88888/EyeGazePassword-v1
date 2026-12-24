@@ -14,6 +14,12 @@ void PasswordGate::clear()
     state_ = 0;
 }
 
+void PasswordGate::setPassword(const std::string& pwd)
+{
+    password_ = pwd;
+    clear();
+}
+
 bool PasswordGate::verify() const
 {
     return buf_ == password_;

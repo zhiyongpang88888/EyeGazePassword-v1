@@ -1,7 +1,7 @@
 // EyeGazePassword - 课设 demo 主程序
 // 功能：摄像头采集 / 人脸检测 / 人眼检测 / 九宫格视线追踪 / 头+眼融合控制 / 密码输入
-// 按键：ESC或Q退出，R重新输入密码，M切换模式，H切换控制模式(融合/眼睛/头部)，
-//       C重置头部中立位，P开关头部转角项
+// 按键：ESC退出(设置中ESC=取消)，Q退出，R重新输入，M切换模式，S设置新密码，
+//       H切换控制模式(融合/眼睛/头部)，C重置头部中立位，P开关头部转角项
 // 菜单：文件-退出；模式-切换/重置/控制模式；帮助-关于
 #include <opencv2/opencv.hpp>
 #include <iostream>
@@ -23,7 +23,7 @@
 // OpenCV 自带窗口过程不认识菜单命令，所以子类化它：收到 WM_COMMAND 时
 // 记下命令码，主循环每帧读取执行（同一 UI 线程，安全）。
 static bool g_menuQuit = false;
-static int  g_menuCmd = 0;   // 1=重置密码  2=切换密码模式  3=切换控制模式  4=重置头部中立位
+static int  g_menuCmd = 0;   // 1=重置输入  2=切换密码模式  3=切换控制模式  4=重置头部中立位  8=设置新密码
 static WNDPROC g_origWndProc = nullptr;
 
 enum MenuId {
@@ -36,6 +36,7 @@ enum MenuId {
     IDM_CALIB    = 1007,
     IDM_CLEARCAL = 1008,
     IDM_VOICE    = 1009,
+    IDM_SETPWD   = 1010,
 };
 
 static LRESULT CALLBACK MenuWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -50,6 +51,7 @@ static LRESULT CALLBACK MenuWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         case IDM_CALIB:    g_menuCmd  = 5;    break;
         case IDM_CLEARCAL: g_menuCmd  = 6;    break;
         case IDM_VOICE:    g_menuCmd  = 7;    break;
+        case IDM_SETPWD:   g_menuCmd  = 8;    break;
         case IDM_ABOUT:
             MessageBoxW(hWnd,
                 L"EyeGazePassword 课设 Demo\n\n"
@@ -58,7 +60,9 @@ static LRESULT CALLBACK MenuWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                 L"C 键重取零位，X 键清除标定回到自动量程，V 键开关语音指导。\n"
                 L"默认是「头+眼融合」控制：转头/移头和转眼都能选格；\n"
                 L"H 键切换 融合 / 只用眼睛 / 只用头部。\n"
-                L"演示密码 1234（M 键或菜单切换密码模式）。",
+                L"S 键或菜单「设置新密码」：用键盘输入 4 位数字两次确认，成功后自动进入密码输入界面。\n"
+                L"验证密码时请用眼睛注视九宫格数字（眼控），键盘数字此时不生效。\n"
+                L"密码保存在 data\\password.txt，下次启动自动读取；没有该文件时启动会先要求设置。",
                 L"关于", MB_OK | MB_ICONINFORMATION);
             break;
         }
@@ -84,6 +88,7 @@ static void installMenu(const std::string& title)
     AppendMenuW(hMode, MF_STRING, IDM_CALIB,    L"开始眼/头引导式标定(&K)");
     AppendMenuW(hMode, MF_STRING, IDM_CLEARCAL, L"清除标定，回到自动量程(&X)");
     AppendMenuW(hMode, MF_STRING, IDM_RESET,    L"重置密码(&R)");
+    AppendMenuW(hMode, MF_STRING, IDM_SETPWD,   L"设置新密码(&S)");
     AppendMenuW(hHelp, MF_STRING, IDM_VOICE,    L"语音指导开关(&V)");
     AppendMenuW(hHelp, MF_STRING, IDM_ABOUT,    L"关于(&A)...");
 
@@ -105,7 +110,7 @@ static const int kGridN = 3;
 struct GridUI {
     cv::Rect cells[3][3];
     cv::Rect area;          // 整个宫格区域
-    int dwellFrames = 25;   // 凝视多少帧算"选中"（约 1 秒）
+    int dwellFrames = 12;   // 凝视多少帧算"选中"（约 0.5~1 秒，取决于摄像头帧率）
     int progress[3][3] = {}; // 每格已凝视帧数
 };
 
@@ -122,7 +127,7 @@ static void layoutGrid(GridUI& g, const cv::Rect& area)
 // idle：正中央很小的"待机区"，避免发呆时在 5 附近抖动
 // dead：三段分界线，大于它才到左右/上下列
 static bool gazeToCell(const cv::Point2f& gaze, int& r, int& c,
-                       float dead = 0.35f, float idle = 0.15f)
+                       float dead = 0.25f, float idle = 0.15f)
 {
     if (std::fabs(gaze.x) < idle && std::fabs(gaze.y) < idle) return false;
     c = gaze.x < -dead ? 0 : (gaze.x > dead ? 2 : 1);
@@ -134,14 +139,22 @@ static bool gazeToCell(const cv::Point2f& gaze, int& r, int& c,
 static int drawGrid(cv::Mat& canvas, GridUI& g, int curR, int curC, bool aiming)
 {
     static const char* labels[3][3] = { {"1","2","3"}, {"4","5","6"}, {"7","8","9"} };
+    // 防重复：选中一格后，视线必须先离开该格，才允许再次选中同一数字。
+    // 否则缩短凝视时间后，盯着同一个数字不动会连续输入同一个密码位。
+    static int lockedCell = 0;
+    if (!aiming || curR < 0 || curC < 0) lockedCell = 0;
+    else if (lockedCell && (curR * 3 + curC + 1) != lockedCell) lockedCell = 0;
+
     int picked = 0;
     for (int r = 0; r < 3; r++) {
         for (int c = 0; c < 3; c++) {
             bool hot = aiming && r == curR && c == curC;
-            if (hot) {
+            int num = r * 3 + c + 1;
+            if (hot && num != lockedCell) {
                 g.progress[r][c]++;
                 if (g.progress[r][c] >= g.dwellFrames) {
-                    picked = r * 3 + c + 1;
+                    picked = num;
+                    lockedCell = num;
                     g.progress[r][c] = 0;
                     for (int i = 0; i < 3; i++)
                         for (int j = 0; j < 3; j++) g.progress[i][j] = 0;
@@ -424,9 +437,90 @@ int main(int argc, char** argv)
 
     GridUI grid;
     PasswordGate gate;
-    bool passwordMode = false;
+
+    // 密码界面子流程：ENTER=输入验证 / SET_FIRST=设置第1遍 / SET_CONFIRM=确认第2遍
+    enum PwdSub { PWD_ENTER = 0, PWD_SET_FIRST = 1, PWD_SET_CONFIRM = 2 };
+    PwdSub pwdSub = PWD_ENTER;
+    std::string setupFirst;   // 设置时第 1 遍输入，用于和第 2 遍比对
+    std::string setupBuf;     // 设置流程当前正在输入的一遍
+    // 密码文件与标定文件同目录，避免工作目录差异导致找不到
+    const std::string pwdPath = calibPath.substr(0, calibPath.find_last_of("/\\") + 1) + "password.txt";
+
+    // 启动行为：有已保存密码就直接进输入界面，否则先进入“设置新密码”流程
+    bool passwordMode = true;
+    {
+        std::ifstream pf(pwdPath.c_str());
+        std::string saved;
+        if (pf.good() && std::getline(pf, saved)) {
+            while (!saved.empty() && (saved.back() == '\r' || saved.back() == '\n'))
+                saved.pop_back();   // 去掉 Windows 文本模式写入的 \r
+        }
+        if (saved.size() == (size_t)PasswordGate::kLen) {
+            gate.setPassword(saved);
+            pwdSub = PWD_ENTER;
+            std::cout << "[PWD] loaded saved password from " << pwdPath << "\n";
+        } else {
+            pwdSub = PWD_SET_FIRST;
+            std::cout << "[PWD] no saved password; SET a new 4-digit PIN with KEYBOARD\n";
+        }
+    }
+
     int calibCooldown = 0;   // 标定结束后短暂禁止选格，避免残留视线误选
     int calibToast = 0;      // “标定完成”提示持续时间（帧）
+
+    // 向当前密码流程输入一位数字。
+    // fromGaze=true 表示眼控选中，false 表示键盘输入。
+    // 规则：设置阶段只接受键盘（手动），验证阶段只接受眼控。
+    auto feedDigit = [&](char d, bool fromGaze) {
+        if (pwdSub == PWD_ENTER) {
+            if (!fromGaze) {   // 验证阶段不收键盘输入
+                std::cout << "[KEY] ignored (验证阶段请用眼控输入)\n";
+                return;
+            }
+            gate.inputDigit(d);
+            std::cout << "[GAZE-KEY] " << d << "  password=" << gate.entered() << "\n";
+            return;
+        }
+        // 设置密码流程：只接受键盘（手动输入），眼控选中不参与设置
+        if (fromGaze) {
+            std::cout << "[GAZE] ignored (设置阶段请用键盘手动输入)\n";
+            return;
+        }
+        // 两遍都先用独立缓冲收集，满 4 位再判定
+        if (setupBuf.size() < (size_t)PasswordGate::kLen) setupBuf.push_back(d);
+        if (setupBuf.size() < (size_t)PasswordGate::kLen) return;   // 还没输满 4 位
+
+        if (pwdSub == PWD_SET_FIRST) {
+            setupFirst = setupBuf;
+            setupBuf.clear();
+            pwdSub = PWD_SET_CONFIRM;
+            std::cout << "[SET] first PIN=" << setupFirst << "; please CONFIRM with KEYBOARD (enter again)\n";
+            voice.say(L"请用键盘再输入一次刚才的密码以确认。", L"Please type the same PIN again with the keyboard to confirm.");
+        } else {  // PWD_SET_CONFIRM
+            if (setupBuf == setupFirst) {
+                gate.setPassword(setupBuf);   // 写入内存密码
+                {   // 落盘保存，下次启动直接沿用
+                    std::ofstream pf(pwdPath.c_str());
+                    if (pf.good()) { pf << setupBuf << "\n"; std::cout << "[SET] saved to " << pwdPath << "\n"; }
+                    else std::cout << "[SET] WARNING: cannot save " << pwdPath << "\n";
+                }
+                setupBuf.clear();
+                setupFirst.clear();
+                gate.clear();
+                pwdSub = PWD_ENTER;           // 设置完成 → 跳转到输入密码界面
+                passwordMode = true;
+                std::cout << "[SET] password changed; jump to PASSWORD entry (use EYE GAZE)\n";
+                voice.say(L"密码设置成功，现在请用眼睛注视数字输入密码。", L"Password set. Now look at the digits with your eyes to enter it.");
+            } else {
+                std::cout << "[SET] mismatch (" << setupFirst << " vs " << setupBuf
+                          << "); restart from first entry\n";
+                setupBuf.clear();
+                setupFirst.clear();
+                pwdSub = PWD_SET_FIRST;
+                voice.say(L"两次输入不一致，请重新设置。", L"PINs do not match. Please set again.");
+            }
+        }
+    };
 
     cv::Mat frame;
     int frameNo = 0;
@@ -531,8 +625,10 @@ int main(int argc, char** argv)
 
         int curR = -1, curC = -1;
         // 标定中/冷却期不选格；没脸时不选格，避免视线归零后自动"选 5"
+        // 设置密码阶段禁用眼控选格：设置请用键盘手动输入，验证才用眼控
         bool aiming = !tracker.isCalibrating() && calibCooldown <= 0
-                   && tr.faceFound && gazeToCell(tr.gaze, curR, curC);
+                   && tr.faceFound && pwdSub == PWD_ENTER
+                   && gazeToCell(tr.gaze, curR, curC);
         // 简单防抖：连续 3 帧落在同一格才算数
         static int lastR = -1, lastC = -1, same = 0;
         if (aiming && curR == lastR && curC == lastC) same++;
@@ -578,8 +674,7 @@ int main(int argc, char** argv)
         // 宫格数字 1~9 对应密码按键；演示密码为 1234
         if (picked > 0 && !tracker.isCalibrating()) {
             if (passwordMode) {
-                gate.inputDigit((char)('0' + picked));
-                std::cout << "[KEY] " << picked << "  password=" << gate.entered() << "\n";
+                feedDigit((char)('0' + picked), true);   // 眼控输入（仅验证阶段生效）
             } else {
                 std::cout << "[GAZE] looking at " << picked << "\n";
             }
@@ -593,15 +688,24 @@ int main(int argc, char** argv)
                             cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(0, 255, 0), 2);
                 --calibToast;
             } else {
-                std::string status = passwordMode ? "Mode: PASSWORD (demo pw = 1234)" : "Mode: GAZE DEMO";
-                if (gate.state() == 1) status += "  >> ACCESS GRANTED";
-                if (gate.state() == 2) status += "  >> WRONG PASSWORD";
+                std::string status;
+                if (pwdSub == PWD_SET_FIRST)
+                    status = "SET PASSWORD (KEYBOARD): type 4 digits (1/2)";
+                else if (pwdSub == PWD_SET_CONFIRM)
+                    status = "CONFIRM PASSWORD (KEYBOARD): type 4 digits (2/2)";
+                else if (passwordMode) {
+                    status = "Mode: PASSWORD - use EYE GAZE to enter PIN";
+                    if (gate.state() == 1) status += "  >> ACCESS GRANTED";
+                    if (gate.state() == 2) status += "  >> WRONG PASSWORD";
+                } else
+                    status = "Mode: GAZE DEMO";
                 cv::putText(canvas, status, cv::Point(10, frame.rows - 40),
                             cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(255, 255, 255), 2);
 
-                // 已输入的密码用 * 显示
-                std::string mask(gate.entered().size(), '*');
-                mask += std::string(PasswordGate::kLen - gate.entered().size(), '_');
+                // 已输入的数字用 * 显示；设置阶段显示 setupBuf，输入阶段显示 gate
+                const std::string& shown = (pwdSub == PWD_ENTER) ? gate.entered() : setupBuf;
+                std::string mask(shown.size(), '*');
+                mask += std::string(PasswordGate::kLen - shown.size(), '_');
                 cv::putText(canvas, "PIN: " + mask, cv::Point(10, frame.rows - 12),
                             cv::FONT_HERSHEY_SIMPLEX, 0.9, cv::Scalar(0, 255, 255), 2);
             }
@@ -639,8 +743,16 @@ int main(int argc, char** argv)
             g_menuCmd = 0;
         }
         if (!tracker.isCalibrating()) {
-            if (g_menuCmd == 1) { gate.clear(); g_menuCmd = 0; }
+            if (g_menuCmd == 1) { gate.clear(); setupBuf.clear(); setupFirst.clear(); g_menuCmd = 0; }
             if (g_menuCmd == 2) { passwordMode = !passwordMode; gate.clear(); g_menuCmd = 0; }
+            if (g_menuCmd == 8) {                                // 设置新密码：从第 1 遍开始
+                pwdSub = PWD_SET_FIRST;
+                gate.clear(); setupBuf.clear(); setupFirst.clear();
+                passwordMode = true;
+                std::cout << "[SET] SET NEW PASSWORD (KEYBOARD): type 4 digits (1/2)\n";
+                voice.say(L"请用键盘设置新密码，输入四位数字。", L"Type a new four-digit PIN with the keyboard.");
+                g_menuCmd = 0;
+            }
             if (g_menuCmd == 3) {                                // 切换控制模式
                 tracker.setControlMode(nextCtrl(tracker.controlMode()));
                 std::cout << "[CTRL] " << ctrlName(tracker.controlMode()) << "\n";
@@ -681,7 +793,17 @@ int main(int argc, char** argv)
                 voice.say(L"已清除标定，恢复自动量程。", L"Calibration cleared. Using auto range.");
             }
             if (key == 'v' || key == 'V') toggleVoice();         // 语音指导开关
-            if (key == 'r' || key == 'R') gate.clear();          // 重输
+            if (key == 'r' || key == 'R') {                      // 重输/重设
+                gate.clear(); setupBuf.clear(); setupFirst.clear();
+                pwdSub = (passwordMode && pwdSub != PWD_ENTER) ? PWD_SET_FIRST : PWD_ENTER;
+            }
+            if (key == 's' || key == 'S') {                      // 设置新密码：从第 1 遍开始
+                pwdSub = PWD_SET_FIRST;
+                gate.clear(); setupBuf.clear(); setupFirst.clear();
+                passwordMode = true;
+                std::cout << "[SET] SET NEW PASSWORD (KEYBOARD): type 4 digits (1/2)\n";
+                voice.say(L"请用键盘设置新密码，输入四位数字。", L"Type a new four-digit PIN with the keyboard.");
+            }
             if (key == 'm' || key == 'M') {                      // 切换 视线/密码 模式
                 passwordMode = !passwordMode;
                 gate.clear();
@@ -700,11 +822,9 @@ int main(int argc, char** argv)
                 tracker.setPoseEnabled(!tracker.poseEnabled());
                 std::cout << "[HEAD] pose term " << (tracker.poseEnabled() ? "ON" : "OFF") << "\n";
             }
-            // 键盘数字路：与眼控同一入口，方便对比测试（仅密码模式）
+            // 键盘数字路：仅设置阶段用于手动输入密码（验证阶段请用眼控）
             if (passwordMode && key >= '1' && key <= '9') {
-                gate.inputDigit((char)key);
-                std::cout << "[KEY-kbd] " << (char)key
-                          << "  password=" << gate.entered() << "\n";
+                feedDigit((char)key, false);
             }
         }
     }
