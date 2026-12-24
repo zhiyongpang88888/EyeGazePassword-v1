@@ -1,10 +1,14 @@
 # 🏆 自动评分排行榜
 
-> 由 GitHub Actions 自动生成（更新时间：2026-12-23 23:37 UTC）；
+> 由 GitHub Actions 自动生成（更新时间：2026-12-24 23:19 UTC）；
 > 分数来自各 PR 下的「🤖 自动评分」评论。未评分的 PR 排在最后。
 
 | 排名 | 学生 | PR | 状态 | 总分 | 编译 | 警告分 | 冒烟 | 扩展 | 文档 | 评分时间 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| — | niaodi | [#10](https://github.com/zhiyongpang88888/EyeGazePassword-v1/pull/10) | 🟢 待评审 | 未评分 | — | — | — | — | — | — |
+| — | suyq33 | [#9](https://github.com/zhiyongpang88888/EyeGazePassword-v1/pull/9) | 🟢 待评审 | 未评分 | — | — | — | — | — | — |
+| — | touog9-zjt | [#8](https://github.com/zhiyongpang88888/EyeGazePassword-v1/pull/8) | 🟢 待评审 | 未评分 | — | — | — | — | — | — |
+| — | everleaf-dyy | [#7](https://github.com/zhiyongpang88888/EyeGazePassword-v1/pull/7) | 🟢 待评审 | 未评分 | — | — | — | — | — | — |
 | — | chuanyelangtaojin | [#6](https://github.com/zhiyongpang88888/EyeGazePassword-v1/pull/6) | 🟢 待评审 | 未评分 | — | — | — | — | — | — |
 | — | yishizhishu1 | [#5](https://github.com/zhiyongpang88888/EyeGazePassword-v1/pull/5) | 🟢 待评审 | 未评分 | — | — | — | — | — | — |
 | — | cr26308036 | [#4](https://github.com/zhiyongpang88888/EyeGazePassword-v1/pull/4) | 🟢 待评审 | 未评分 | — | — | — | — | — | — |
