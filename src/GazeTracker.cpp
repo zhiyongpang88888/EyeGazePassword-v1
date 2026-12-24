@@ -23,6 +23,45 @@ float GazeTracker::autoRange(float v, float& ext, float floorVal, float gain)
     return std::max(-1.f, std::min(1.f, n));
 }
 
+// 二维恒位置卡尔曼滤波（防抖）：
+//   状态 x=[ gaze.x, gaze.y ]，无控制输入；Q=q*I、R=r*I 各向同性，
+//   所以 2x2 协方差矩阵退化为标量 P，稳态增益 K≈0.42（比原先 EMA 的 0.25 更跟手，
+//   边缘格能快速够到），同时用「新息软限幅」压掉单帧误检：
+//   单帧跳变超过 kMaxInnov 时只吸收 kMaxInnov 这一步，而不是整帧忽略——
+//   否则从中心看向边缘时会因为每帧都被判"异常"而卡死在中心（曾有此问题）。
+void GazeTracker::kalmanFilter(cv::Point2f meas, cv::Point2f& out)
+{
+    const float q = 0.015f;      // 过程噪声方差：越大越跟手
+    const float r = 0.05f;       // 测量噪声方差：越大越平滑
+    const float kMaxInnov = 0.35f; // 单帧最大吸收步长（软限幅，不会锁死）
+
+    if (!kalmanInit_) {
+        kalmanState_ = meas;
+        kalmanP_ = 0.1f;
+        kalmanInit_ = true;
+        out = meas;
+        return;
+    }
+
+    // 预测：x_pred = x_{k-1},  P_pred = P_{k-1} + Q
+    float p = kalmanP_ + q;
+    float dx = meas.x - kalmanState_.x;
+    float dy = meas.y - kalmanState_.y;
+    float innov = std::sqrt(dx * dx + dy * dy);
+    if (innov > kMaxInnov) {
+        float s = kMaxInnov / innov;
+        dx *= s;
+        dy *= s;
+    }
+
+    float K = p / (p + r);                 // 卡尔曼增益（稳态约 0.42）
+    kalmanState_.x += K * dx;
+    kalmanState_.y += K * dy;
+    kalmanP_ = (1.f - K) * p;              // 更新协方差
+
+    out = kalmanState_;
+}
+
 // ==================== 引导式标定 ====================
 // 5 点眼标定 + 5 点头标定，每点先用中位数剔除眨眼/误检，再求中心与量程。
 // 标定结果存在 data/calibration.yml，下次启动自动加载；按 C 可重取零位，X 清除。
@@ -294,10 +333,14 @@ bool GazeTracker::loadCalibration(const std::string& path)
     return true;
 }
 
-bool GazeTracker::findPupil(const cv::Mat& gray, const cv::Rect& eyeRoi, cv::Point2f& pupilOut)
+bool GazeTracker::findPupil(const cv::Mat& gray, const cv::Rect& eyeRoi, cv::Point2f& pupilOut,
+                            float* darkRatioOut)
 {
     cv::Rect roi = eyeRoi & cv::Rect(0, 0, gray.cols, gray.rows);
-    if (roi.width < 8 || roi.height < 8) return false;
+    if (roi.width < 8 || roi.height < 8) {
+        if (darkRatioOut) *darkRatioOut = 1.f;
+        return false;
+    }
 
     // 搜索区域：排除上方 20%（眉毛）、左右各 8%（眼角）、下方 12%（眼袋/脸颊阴影），
     // 只在眼框中部找瞳孔，减少非瞳孔暗像素进入质心
@@ -305,7 +348,10 @@ bool GazeTracker::findPupil(const cv::Mat& gray, const cv::Rect& eyeRoi, cv::Poi
                    roi.y + roi.height * 20 / 100,
                    roi.width * 84 / 100, roi.height * 68 / 100);
     inner &= cv::Rect(0, 0, gray.cols, gray.rows);
-    if (inner.width < 8 || inner.height < 8) return false;
+    if (inner.width < 8 || inner.height < 8) {
+        if (darkRatioOut) *darkRatioOut = 1.f;
+        return false;
+    }
 
     cv::Mat eye = gray(inner);
     cv::GaussianBlur(eye, eye, cv::Size(5, 5), 0);
@@ -318,6 +364,7 @@ bool GazeTracker::findPupil(const cv::Mat& gray, const cv::Rect& eyeRoi, cv::Poi
     cv::morphologyEx(bin, bin, cv::MORPH_CLOSE, kernel);  // 填补瞳孔内部的高光小孔
 
     double darkRatio = cv::countNonZero(bin) / (double)(bin.rows * bin.cols);
+    if (darkRatioOut) *darkRatioOut = (float)darkRatio;
     // 太少=没检到瞳孔；太多=闭眼/全黑，阈值把整只眼都判暗了，不可信
     if (darkRatio < 0.01 || darkRatio > 0.6) return false;
 
@@ -455,6 +502,9 @@ TrackResult GazeTracker::process(const cv::Mat& frame)
         res.rawEye = rawEye_;
         res.rawHead = rawHead_;
         res.gaze = lastCtl_;
+        // 丢脸不算眨眼，重置眨眼状态机，避免重新出现脸时误触发确认
+        blinkState_ = 0;
+        blinkClosedFrames_ = 0;
         return res;
     }
 
@@ -473,7 +523,7 @@ TrackResult GazeTracker::process(const cv::Mat& frame)
     for (auto& e : eyes) {
         EyeInfo info;
         info.box = e + cv::Point(upper.x, upper.y);
-        info.hasPupil = findPupil(gray, info.box, info.pupil);
+        info.hasPupil = findPupil(gray, info.box, info.pupil, &info.darkRatio);
         res.eyes.push_back(info);
     }
 
@@ -553,7 +603,54 @@ TrackResult GazeTracker::process(const cv::Mat& frame)
     // 输出增益：把偏小的融合控制量放大到九宫格可达范围，再做 ±1 裁剪
     ctl.x = std::max(-1.f, std::min(1.f, ctl.x * kOutputGain));
     ctl.y = std::max(-1.f, std::min(1.f, ctl.y * kOutputGain));
+
+    // 最终防抖：卡尔曼滤波（抑制单帧瞳孔/脸框误检造成的光标跳变）
+    // F 键可关闭对比手感；开启时同步一次状态，避免切换瞬间跳变
+    if (kalmanEnabled_) {
+        cv::Point2f ctlFiltered;
+        kalmanFilter(ctl, ctlFiltered);
+        ctl = ctlFiltered;
+    } else {
+        kalmanState_ = ctl;
+        kalmanP_ = 0.1f;
+    }
     lastCtl_ = ctl;
     res.gaze = ctl;
+
+    // ---------- 眨眼检测（闭眼 = 回车） ----------
+    // 睁眼：至少一只眼成功定位到瞳孔；双眼瞳孔同时短暂丢失 = 闭眼。
+    // 闭眼持续 1..kBlinkMaxClosedFrames 帧后恢复睁眼 → 判定为一次完整眨眼。
+    // 超过上限（例如往上看时上眼睑长时间遮挡、或闭眼休息）判为无效，不触发确认。
+    // 睁眼：至少一只眼成功定位到瞳孔；双眼瞳孔同时短暂丢失 = 闭眼。
+    // 这是已实测能稳定识别眨眼的判据，只保留 darkRatio 供调试观察，不参与判定。
+    int pupils = 0;
+    float maxDark = 0.f;
+    for (const auto& e : res.eyes) {
+        if (e.hasPupil) ++pupils;
+        if (e.darkRatio > maxDark) maxDark = e.darkRatio;
+    }
+    bool eyesOpen = (pupils >= 1);
+    res.eyeClosed = !eyesOpen;
+    res.eyeDarkRatio = maxDark;
+
+    if (blinkCooldown_ > 0) --blinkCooldown_;
+    if (blinkCooldown_ == 0) {
+        if (eyesOpen) {
+            if (blinkState_ == 1)
+                res.blink = true;   // 闭眼 → 睁眼的上升沿：完成一次眨眼
+            blinkState_ = 0;
+            blinkClosedFrames_ = 0;
+            if (res.blink) blinkCooldown_ = kBlinkCooldownFrames;
+        } else {
+            if (blinkState_ == 0 || blinkState_ == 2) {
+                blinkState_ = 1;
+                blinkClosedFrames_ = 1;
+            } else {
+                ++blinkClosedFrames_;
+                if (blinkClosedFrames_ > kBlinkMaxClosedFrames)
+                    blinkState_ = 2;   // 闭太久，本次不算眨眼
+            }
+        }
+    }
     return res;
 }
