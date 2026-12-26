@@ -45,3 +45,7 @@ __pycache__/
 专利草稿-*
 专利评估申请流程.pdf
 专利评估申请材料/
+
+# Personal grid calibration and per-frame records
+data/gaze_*.txt
+data/gaze_*.csv

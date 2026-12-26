@@ -12,6 +12,7 @@
 #include "GazeTracker.h"
 #include "PasswordGate.h"
 #include "VoiceGuide.h"
+#include "GridApp.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -343,6 +344,12 @@ static int autoPickCamera()
 
 int main(int argc, char** argv)
 {
+    // Keep the original head/eye fusion path unless grid mode is requested.
+    for (int i = 1; i < argc; ++i) {
+        const std::string option = argv[i];
+        if (option == "--grid" || option == "--six" || option == "--eye")
+            return runGridApp(argc, argv);
+    }
     int camIndex = 0;
     bool camSpecified = false;
     std::string videoPath;

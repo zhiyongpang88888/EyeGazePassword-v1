@@ -3,6 +3,20 @@
 基于 OpenCV 的最小可运行框架：**摄像头采集 → 人脸检测 → 人眼检测 → 九宫格视线追踪 → 眼神输入密码**。
 故意做得很"糙"，留出大量改进空间，供同学在此基础上扩展（含手机 App 方向）。
 
+## 新增实验模式：梯度瞳孔定位与多点标定
+
+保留原有头眼融合模式。增加 `--eye left` 进入报告中的九格实验，追加 `--six` 只测上两行。无摄像头时可以使用随附视频。
+
+```bat
+x64\Release\EyeGazePassword.exe --camera 0 --eye left --six
+x64\Release\EyeGazePassword.exe --camera 0 --eye left
+x64\Release\EyeGazePassword.exe --video data\test.avi --eye left --six --frames 120 --loop --no-gui
+```
+
+实验模式下按 F 全屏、C 标定。六格标定结束自动开始测量，T 可复测。按 G 切换绿色候选提示，M 切换密码模式，R 重置。下文的头眼融合按键适用于原模式。两种模式的 C 键含义不同。
+
+[算法、实验记录和独立测试说明](GRID_EXPERIMENT.md)
+
 ## 功能清单（对应任务书）
 
 | # | 任务 | 现状（demo） | 代码位置 |
