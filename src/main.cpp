@@ -1,4 +1,4 @@
-// EyeGazePassword - 课设 demo 主程序
+﻿// EyeGazePassword - 课设 demo 主程序
 // 功能：摄像头采集 / 人脸检测 / 人眼检测 / 九宫格视线追踪 / 头+眼融合控制 / 密码输入
 // 按键：ESC或Q退出，R重新输入密码，M切换模式，H切换控制模式(融合/眼睛/头部)，
 //       C重置头部中立位，P开关头部转角项
@@ -105,7 +105,7 @@ static const int kGridN = 3;
 struct GridUI {
     cv::Rect cells[3][3];
     cv::Rect area;          // 整个宫格区域
-    int dwellFrames = 25;   // 凝视多少帧算"选中"（约 1 秒）
+    int dwellMs = 900;
     int progress[3][3] = {}; // 每格已凝视帧数
 };
 
@@ -138,18 +138,8 @@ static int drawGrid(cv::Mat& canvas, GridUI& g, int curR, int curC, bool aiming)
     for (int r = 0; r < 3; r++) {
         for (int c = 0; c < 3; c++) {
             bool hot = aiming && r == curR && c == curC;
-            if (hot) {
-                g.progress[r][c]++;
-                if (g.progress[r][c] >= g.dwellFrames) {
-                    picked = r * 3 + c + 1;
-                    g.progress[r][c] = 0;
-                    for (int i = 0; i < 3; i++)
-                        for (int j = 0; j < 3; j++) g.progress[i][j] = 0;
-                }
-            } else {
-                g.progress[r][c] = 0;
-            }
-
+            if (hot && g.progress[r][c] >= g.dwellMs)
+                picked = r * 3 + c + 1;
             // 半透明底色：人脸和检测框仍透得出来
             cv::Rect cr = g.cells[r][c];
             cv::Mat roi = canvas(cr);
@@ -159,8 +149,8 @@ static int drawGrid(cv::Mat& canvas, GridUI& g, int curR, int curC, bool aiming)
             cv::rectangle(canvas, cr, hot ? cv::Scalar(0, 220, 0) : cv::Scalar(90, 90, 90), 2);
 
             // 凝视进度条
-            if (hot) {
-                float p = (float)g.progress[r][c] / g.dwellFrames;
+            if (g.progress[r][c] > 0) {
+                float p = std::min(1.f, (float)g.progress[r][c] / g.dwellMs);
                 cv::rectangle(canvas,
                     cv::Rect(cr.x + 2, cr.y + 2, (int)((cr.width - 4) * p), 6),
                     cv::Scalar(0, 255, 255), cv::FILLED);
@@ -341,8 +331,24 @@ static int autoPickCamera()
     return 0;
 }
 
+#include "Panel.h"
+#include "NineTest.h"
 int main(int argc, char** argv)
 {
+    bool debugView = false;
+    NineTest nine;
+    bool diagnostic = argc==2 && std::string(argv[1])=="--nine";
+    if(argc==2 && std::string(argv[1])=="--nine-check"){
+        for(int i=0;i<18;i++){
+            int id=nine.order[i];
+            for(int j=0;j<=22;j++)nine.update(2200.*i+j*100.,true,cv::Point2f(float(id),0),id);
+            if(nine.screen(2200.*(i+1),true).empty())return 1;
+        }
+        std::cout<<nine.hits<<" / 9 synthetic"<<std::endl;
+        return nine.hits==9 && nine.baseline==9 ? 0:1;
+    }
+    if(argc==2 && std::string(argv[1])=="--preview")
+        return cv::imwrite("preview.png",panel(true,2,0,4,0.63,true,ControlMode::EyeOnly,0.22f))?0:1;
     int camIndex = 0;
     bool camSpecified = false;
     std::string videoPath;
@@ -405,9 +411,12 @@ int main(int argc, char** argv)
     std::cout << "[INFO] using " << (videoPath.empty() ? "camera " : "video ")
               << (videoPath.empty() ? std::to_string(camIndex) : videoPath) << "\n";
 
-    const std::string winMain = "EyeGazePassword";
+    bool fullscreen = !noGui;
+    const std::string winMain = "Gaze PIN";
     if (!noGui) {
-        cv::namedWindow(winMain, cv::WINDOW_AUTOSIZE);
+        cv::namedWindow(winMain, cv::WINDOW_NORMAL);
+        cv::resizeWindow(winMain, 800, 600);
+        cv::setWindowProperty(winMain, cv::WND_PROP_FULLSCREEN, cv::WINDOW_FULLSCREEN);
 #ifdef _WIN32
         installMenu(winMain);   // 挂菜单栏：文件/模式/帮助
 #endif
@@ -423,6 +432,16 @@ int main(int argc, char** argv)
     }
 
     GridUI grid;
+    tracker.setControlMode(ControlMode::EyeOnly);
+    float upThreshold = 0.22f;
+    int heldR = -1, heldC = -1;
+    double seen = -1000, elapsed = 0;
+    bool continuous = false;
+    auto resetFocus = [&]() {
+        heldR = heldC = -1;
+        elapsed = 0;
+        continuous = false;
+    };
     PasswordGate gate;
     bool passwordMode = false;
     int calibCooldown = 0;   // 标定结束后短暂禁止选格，避免残留视线误选
@@ -524,21 +543,51 @@ int main(int argc, char** argv)
         cv::Mat canvas = frame.clone();
         int barH = 56;
         int gs = std::min(canvas.cols, canvas.rows - barH) * 85 / 100;
-        layoutGrid(grid, cv::Rect((canvas.cols - gs) / 2,
+        if (fullscreen)
+            layoutGrid(grid, cv::Rect(0, 0, canvas.cols, canvas.rows - barH));
+        else layoutGrid(grid, cv::Rect((canvas.cols - gs) / 2,
                                   (canvas.rows - barH - gs) / 2, gs, gs));
 
         if (calibCooldown > 0) --calibCooldown;
 
         int curR = -1, curC = -1;
-        // 标定中/冷却期不选格；没脸时不选格，避免视线归零后自动"选 5"
-        bool aiming = !tracker.isCalibrating() && calibCooldown <= 0
-                   && tr.faceFound && gazeToCell(tr.gaze, curR, curC);
-        // 简单防抖：连续 3 帧落在同一格才算数
-        static int lastR = -1, lastC = -1, same = 0;
-        if (aiming && curR == lastR && curC == lastC) same++;
-        else { same = 0; lastR = curR; lastC = curC; }
-        bool stable = aiming && same >= 3;
+        const double now = cv::getTickCount() * 1000.0 / cv::getTickFrequency();
+        const bool eyeOnly = tracker.controlMode() == ControlMode::EyeOnly;
+        bool pupil = false;
+        for (const auto& e : tr.eyes) pupil |= e.hasPupil;
+        if (tracker.isCalibrating() || calibCooldown > 0 || now - seen > 230)
+            resetFocus();
+        bool aiming = !tracker.isCalibrating() && calibCooldown <= 0 &&
+            tr.faceFound && (!eyeOnly || pupil) && gazeToCell(tr.gaze, curR, curC);
+        if (aiming && eyeOnly) {
+            float threshold = upThreshold - (heldR == 0 ? 0.06f : 0.f);
+            curR = tr.gaze.y < -threshold ? 0 : (tr.gaze.y > 0.35f ? 2 : 1);
+        }
+        if (diagnostic) {
+            if(!nine.step && nine.start<0){
+                nine.log.open("nine-results.csv");
+                nine.log<<"phase,target,samples,median_x,median_y,baseline,nearest"<<std::endl;
+            }
+            bool fresh=tr.faceFound && pupil;
+            if(nine.start<0)nine.start=now;
+            cv::imshow(winMain,nine.screen(now,fresh));
+            int k=cv::waitKey(30);
+            if(k==27 || k==113 || g_menuQuit)break;
+            nine.update(now,fresh,tr.rawEye,aiming?1+curR*3+curC:0);
+            continue;
+        }
+        if (aiming && heldR < 0) {
+            heldR = curR; heldC = curC;
+        }
+        bool stable = aiming && heldR == curR && heldC == curC;
+        if (stable) {
+            if (continuous) elapsed += std::min(100.0, now - seen);
+            seen = now;
+        }
+        continuous = stable;
 
+        for (auto& row : grid.progress) for (int& v : row) v = 0;
+        if (heldR >= 0) grid.progress[heldR][heldC] = (int)elapsed;
         // 调试：眼/头/融合三路数值。head 长期为 0 说明没检到脸或转角项被关掉；
         // ctl 长期在 (-0.15,0.15) 说明还停在待机区，要往格子方向看（或动动头）
         {
@@ -571,6 +620,7 @@ int main(int argc, char** argv)
         }
 
         int picked = drawGrid(canvas, grid, curR, curC, stable);
+        if (picked) resetFocus();
         if (tracker.isCalibrating())
             drawCalibration(canvas, grid, tracker);
 
@@ -579,7 +629,7 @@ int main(int argc, char** argv)
         if (picked > 0 && !tracker.isCalibrating()) {
             if (passwordMode) {
                 gate.inputDigit((char)('0' + picked));
-                std::cout << "[KEY] " << picked << "  password=" << gate.entered() << "\n";
+                std::cout << "[KEY] digits=" << gate.entered().size() << "\n";
             } else {
                 std::cout << "[GAZE] looking at " << picked << "\n";
             }
@@ -609,8 +659,26 @@ int main(int argc, char** argv)
 
         int key = -1;
         if (!noGui) {
+            if (eyeOnly && !tracker.isCalibrating())
+                cv::putText(canvas, cv::format("UP %.2f  [+/-]   Y %+.2f", upThreshold, tr.gaze.y),
+                    {10,24}, cv::FONT_HERSHEY_SIMPLEX,0.65,{0,255,255},2);
+            if (!debugView && !tracker.isCalibrating()) {
+                bool ready = tr.faceFound && (!eyeOnly || pupil);
+                canvas = panel(passwordMode,(int)gate.entered().size(),gate.state(),
+                    heldR<0 ? 0 : 1+heldR*3+heldC, elapsed/grid.dwellMs,ready,tracker.controlMode(),upThreshold);
+            }
             cv::imshow(winMain, canvas);
-            key = cv::waitKey(30);
+            key = cv::waitKeyEx(30);
+            if (key == 68 || key == 100) debugView = !debugView;
+            if (key >= 0 || g_menuCmd) resetFocus();
+            if (key == 43 || key == 61) upThreshold = std::max(0.16f, upThreshold - 0.03f);
+            if (key == 45) upThreshold = std::min(0.46f, upThreshold + 0.03f);
+            if (key == (0x7A << 16) || key == 70 || key == 102) {
+                fullscreen = !fullscreen;
+                cv::setWindowProperty(winMain, cv::WND_PROP_FULLSCREEN,
+                    fullscreen ? cv::WINDOW_FULLSCREEN : cv::WINDOW_NORMAL);
+                key = -1;
+            }
         }
 
         auto toggleVoice = [&]() {
@@ -703,8 +771,7 @@ int main(int argc, char** argv)
             // 键盘数字路：与眼控同一入口，方便对比测试（仅密码模式）
             if (passwordMode && key >= '1' && key <= '9') {
                 gate.inputDigit((char)key);
-                std::cout << "[KEY-kbd] " << (char)key
-                          << "  password=" << gate.entered() << "\n";
+                std::cout << "[KEY-kbd] digits=" << gate.entered().size() << "\n";
             }
         }
     }
