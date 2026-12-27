@@ -1,11 +1,31 @@
 #include "VoiceGuide.h"
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
 #include <windows.h>
 #include <sapi.h>
-#include <cwchar>
 
-VoiceGuide::VoiceGuide()
+#include <cwchar>
+#include <iostream>
+
+namespace {
+
+bool looksChinese(const wchar_t* s)
 {
+    if (!s)
+        return false;
+    return std::wcsstr(s, L"Chinese") != nullptr ||
+           std::wcsstr(s, L"中文") != nullptr ||
+           std::wcsstr(s, L"Simplified") != nullptr ||
+           std::wcsstr(s, L"804") != nullptr ||
+           std::wcsstr(s, L"404") != nullptr;
 }
+
+}  // namespace
+
+VoiceGuide::VoiceGuide() = default;
 
 VoiceGuide::~VoiceGuide()
 {
@@ -19,80 +39,105 @@ VoiceGuide::~VoiceGuide()
 
 bool VoiceGuide::init()
 {
-    if (voice_) return true;
-    return initVoice();
-}
+    if (voice_)
+        return true;
 
-bool VoiceGuide::initVoice()
-{
-    // 先尝试 STA（SAPI 的 SpVoice 是 STA 对象）；若主线程已被 OpenCV/MSMF
-    // 初始化成 MTA，会返回 RPC_E_CHANGED_MODE，此时仍可尝试 CoCreateInstance。
-    // 退出时故意不 CoUninitialize，避免和 SAPI 的异步播报线程竞争。
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-
-    HRESULT hr = CoCreateInstance(CLSID_SpVoice, nullptr, CLSCTX_ALL, IID_ISpVoice,
-                                  reinterpret_cast<void**>(&voice_));
-    if (FAILED(hr) || !voice_) {
-        voice_ = nullptr;
+    const HRESULT hrCom = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(hrCom) && hrCom != RPC_E_CHANGED_MODE) {
+        std::cout << "[VOICE] CoInitializeEx failed\n";
         return false;
     }
 
-    voice_->SetRate(0);      // -10..10，0 为正常语速
-    voice_->SetVolume(100);  // 0..100
-
-    // 枚举系统语音，找中文（Language 含 804/404）；找不到就用默认语音说英文
-    ISpObjectTokenCategory* pCategory = nullptr;
-    HRESULT hrCat = CoCreateInstance(CLSID_SpObjectTokenCategory, nullptr, CLSCTX_ALL,
-                                     IID_ISpObjectTokenCategory,
-                                     reinterpret_cast<void**>(&pCategory));
-    if (SUCCEEDED(hrCat) && pCategory) {
-        pCategory->SetId(SPCAT_VOICES, FALSE);
-        IEnumSpObjectTokens* pEnum = nullptr;
-        if (SUCCEEDED(pCategory->EnumTokens(nullptr, nullptr, &pEnum)) && pEnum) {
-            ULONG count = 0;
-            pEnum->GetCount(&count);
-            for (ULONG i = 0; i < count; ++i) {
-                ISpObjectToken* pToken = nullptr;
-                if (FAILED(pEnum->Item(i, &pToken)) || !pToken) continue;
-
-                LPWSTR lang = nullptr;
-                if (SUCCEEDED(pToken->GetStringValue(L"Language", &lang)) && lang) {
-                    if (wcsstr(lang, L"804") || wcsstr(lang, L"404") ||
-                        wcsstr(lang, L"Chinese") || wcsstr(lang, L"中文")) {
-                        voice_->SetVoice(pToken);
-                        chineseVoice_ = true;
-                    }
-                    CoTaskMemFree(lang);
-                }
-                pToken->Release();
-                if (chineseVoice_) break;
-            }
-            pEnum->Release();
-        }
-        pCategory->Release();
+    const HRESULT hr = CoCreateInstance(
+        CLSID_SpVoice, nullptr, CLSCTX_ALL, IID_ISpVoice,
+        reinterpret_cast<void**>(&voice_));
+    if (FAILED(hr) || !voice_) {
+        voice_ = nullptr;
+        std::cout << "[VOICE] SAPI voice unavailable\n";
+        return false;
     }
+
+    voice_->SetRate(0);
+    voice_->SetVolume(100);
+
+    // 枚举系统语音，优先选中文。注意：有的中文语音没有 Language 字段，
+    // 所以还要检查 token 的默认描述。
+    ISpObjectTokenCategory* category = nullptr;
+    const HRESULT hrCat = CoCreateInstance(
+        CLSID_SpObjectTokenCategory, nullptr, CLSCTX_ALL,
+        IID_ISpObjectTokenCategory, reinterpret_cast<void**>(&category));
+    if (SUCCEEDED(hrCat) && category) {
+        category->SetId(SPCAT_VOICES, FALSE);
+
+        IEnumSpObjectTokens* tokens = nullptr;
+        if (SUCCEEDED(category->EnumTokens(nullptr, nullptr, &tokens)) && tokens) {
+            ULONG count = 0;
+            tokens->GetCount(&count);
+            for (ULONG i = 0; i < count; ++i) {
+                ISpObjectToken* token = nullptr;
+                if (FAILED(tokens->Item(i, &token)) || !token)
+                    continue;
+
+                LPWSTR language = nullptr;
+                LPWSTR description = nullptr;
+                token->GetStringValue(L"Language", &language);
+                token->GetStringValue(nullptr, &description);
+
+                if (looksChinese(language) || looksChinese(description)) {
+                    if (SUCCEEDED(voice_->SetVoice(token)))
+                        chineseVoice_ = true;
+                }
+
+                if (language)
+                    CoTaskMemFree(language);
+                if (description)
+                    CoTaskMemFree(description);
+                token->Release();
+
+                if (chineseVoice_)
+                    break;
+            }
+            tokens->Release();
+        }
+        category->Release();
+    }
+
+    std::cout << "[VOICE] SAPI ready, Chinese voice="
+              << (chineseVoice_ ? "yes" : "no") << "\n";
     return true;
 }
 
 void VoiceGuide::setEnabled(bool on)
 {
     enabled_ = on;
-    if (!on) stop();
+    if (!on)
+        stop();
+}
+
+bool VoiceGuide::toggle()
+{
+    setEnabled(!enabled_);
+    return enabled_;
 }
 
 void VoiceGuide::say(const std::wstring& zh, const std::wstring& en)
 {
-    if (!enabled_ || !voice_) return;
-    const std::wstring& text = (chineseVoice_ || en.empty()) ? zh : en;
-    if (text.empty()) return;
+    if (!enabled_ || !voice_)
+        return;
 
-    // 异步 + 打断上一句：切到下一步时不会排队积压
-    DWORD flags = SPF_ASYNC | SPF_IS_NOT_XML | SPF_PURGEBEFORESPEAK;
+    const std::wstring& text = (chineseVoice_ || en.empty()) ? zh : en;
+    if (text.empty())
+        return;
+
+    const DWORD flags = static_cast<DWORD>(
+        SPF_ASYNC | SPF_IS_NOT_XML | SPF_PURGEBEFORESPEAK);
     voice_->Speak(text.c_str(), flags, nullptr);
 }
 
 void VoiceGuide::stop()
 {
-    if (voice_)
-        voice_->Speak(nullptr, SPF_PURGEBEFORESPEAK | SPF_ASYNC, nullptr);
+    if (!voice_)
+        return;
+    const DWORD flags = static_cast<DWORD>(SPF_PURGEBEFORESPEAK | SPF_ASYNC);
+    voice_->Speak(nullptr, flags, nullptr);
 }
