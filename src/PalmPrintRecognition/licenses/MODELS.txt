@@ -1,0 +1,7 @@
+﻿Google MediaPipe Hand Landmarker, Full FP16
+Publisher: Google MediaPipe
+License: Apache License, Version 2.0 (model card, page 2). See Apache-2.0.txt.
+Official bundle: https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
+Model card: https://storage.googleapis.com/mediapipe-assets/Model%20Card%20Hand%20Tracking%20%28Lite_Full%29%20with%20Fairness%20Oct%202021.pdf
+The files hand_detector.tflite and hand_landmarks_detector.tflite were extracted unchanged.
+These models detect a hand and its landmarks. No learned palmprint identity embedding is included.

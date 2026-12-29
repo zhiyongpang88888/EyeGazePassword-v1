@@ -1,0 +1,43 @@
+[
+  {
+    "name": "01_clear_left_palm.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/dc/Left-palm.jpg/1920px-Left-palm.jpg",
+    "sha256": "E2E35D7A2B028B84CEA7851F726B636E62092F74FAB87693C472A943766DE70E"
+  },
+  {
+    "name": "02_clear_right_palm.png",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d0/Right_Hand_Palm.png/1280px-Right_Hand_Palm.png",
+    "sha256": "3DFBA56BAC22C0F13442FFBC0C957FACEC19A218965B30A77AB6161AFF3D719D"
+  },
+  {
+    "name": "03_blurry_hand_negative.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/2/2a/Palmhand.jpg",
+    "sha256": "04B82477B2532A400F21CABB90BB963FEF7C1ECE3A3AE22AF97FCC74FA4629D3"
+  },
+  {
+    "name": "04_low_light_left_palm.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/1/18/Hand_at_beach_photographed_in_light_from_sunrise.jpg",
+    "sha256": "F1FDEFD3A03144205A5ED75661FF932A7DC7CEFDD32596B9F5F70644FB3E3066"
+  },
+  {
+    "name": "05_overexposed_example.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/0/06/Common_errors_-_overexposed.jpg",
+    "sha256": "4F4D540C8BCE5FA7DD60682D4538838B96E515209D7F8FAFAB50C18D752F4A47"
+  },
+  {
+    "name": "06_cropped_palm_macro.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7e/Palm_hand.JPG/1280px-Palm_hand.JPG",
+    "sha256": "FDF98FFC5B4631132EE0059C39F0E5E7F8FDB7E1847C7FA8CAAFE4FDB10BFA58"
+  },
+  {
+    "name": "07_tilted_curled_right_hand.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/1/14/Woman%27s_Right_Hand.jpg/1280px-Woman%27s_Right_Hand.jpg",
+    "sha256": "C9CB71C2059165A791D446EE99328EB41D3422D3412537CEE6A7F517BC58A826",
+    "alternateSha256": "08B28611714E8AEBB3D5BFB819882B331F4292C5592ABE6CF2300BC0EA090E9D"
+  },
+  {
+    "name": "08_no_hand_empty_room.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/01/Empty_rooms.jpg/1280px-Empty_rooms.jpg",
+    "sha256": "6C3266E0A651D4C0B06B3FA1528EF3C4C1D4A15388F8FB8C238767DCF2BF77B4"
+  }
+]

@@ -1,0 +1,76 @@
+# Build systems and IDE state
+/build/
+/out/
+/.vs/
+/.cache/
+CMakeUserPresets.json
+*.user
+*.suo
+*.VC.db
+*.VC.opendb
+
+# Runtime output
+/portable/data/
+/portable/test-temp/
+/logs/*
+!/logs/.gitkeep
+/runs/*
+!/runs/.gitkeep
+*.log
+crashdumps/
+
+# Local databases
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Biometric and generated data: never commit raw or processed samples
+*.jpg
+*.jpeg
+*.png
+*.bmp
+*.tif
+*.tiff
+*.webp
+/data/*
+!/data/README.md
+!/data/database/
+/data/database/*
+!/data/database/.gitkeep
+/PalmPrintAssets/
+raw_data/
+processed_data/
+datasets/
+
+# Large model files
+/models/*
+!/models/README.md
+!/models/*.json
+*.onnx
+*.pth
+*.pt
+*.tflite
+*.task
+
+# Machine-local configuration and secrets
+/config/local.*
+*.local.ini
+.env
+.env.*
+!.env.example
+
+# Python helper caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.tmp

@@ -1,0 +1,27 @@
+﻿掌纹识别系统  |  Windows x64 免开发环境版
+
+先确认文件位置
+如果此目录有 PalmPrintRecognition.exe，可以按下面的步骤运行。
+如果当前位于源码工程的 portable 子目录，这里只有打包模板。请返回上一级，先运行 Build.cmd，再运行 Run.cmd，或改用完整免安装包。
+
+1. 把 PalmPrint-Portable.zip 完整解压到本地可写目录。请勿直接在压缩软件内运行 EXE。
+2. 双击 Start.cmd 启动，也可以直接双击 PalmPrintRecognition.exe。
+3. 在“最近导入”区域点击“检测示例左掌（非镜像）”。看到左手、21 点骨架、256 × 256 掌心图和 PQ1.1 合格即可继续。
+4. 向下滚动至用户区。在姓名栏填 Demo，点击“新增”。选择 Demo 和左手，采集 session 填 demo-01，点击注册当前 ROI。
+5. 点击 1:1 验证和 1:N 识别，查看结果与历史。同图测试用于验证流程。再次注册同一图应提示重复。详细操作和 8 张对照图见 DEMO.md。
+
+自动检查
+双击 SelfTest.cmd。它不联网、不打开摄像头，使用独立的临时库。末尾出现 PASS 6/6 表示自测全部通过。
+正常结果为 8 张样图中 5 张生成 ROI，3 张质量合格，0 个处理错误。质量拒绝与程序错误分开统计。
+样图在 assets\samples 下，来源和许可见 licenses\SAMPLES.txt。手部模型已随包提供。
+
+使用条件
+建议 Windows 10 22H2 或 Windows 11 x64 标准桌面系统。自测使用 Windows PowerShell 5.1。
+无需安装 Visual Studio、Qt、OpenCV 或 Python。无需联网。实际摄像头功能取决于摄像头驱动、权限和 Windows 媒体组件。
+若打不开，请检查是否完整解压到可写目录，运行 SelfTest.cmd 查看首个错误。请保留原有目录结构和全部 DLL。
+
+隐私与许可
+首次运行自动创建空数据库 data\database\palmprint.db。最近导入路径保存在 data\recent.ini，可在界面清除。
+注册保存特征模板。不要转发使用过的 data 目录，分享时使用原始压缩包。
+本程序动态使用 Qt 6.12.0（LGPLv3），库可替换。随包提供对应 Qt Base 源码和许可文本。
+第三方组件及替换说明见 licenses\NOTICE.txt。

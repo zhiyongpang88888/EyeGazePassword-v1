@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "dataset_id": "synthetic-v0.9.0-metric-fixture",
+  "evidence_kind": "synthetic_fixture_algorithm_validation_only",
+  "unknown_threshold": 0.5,
+  "dataset_samples": [
+    {"sample_key":"s1","subject_key":"p1","hand":"left","session_key":"a","sequence_key":"1","split":"enroll"},
+    {"sample_key":"s2","subject_key":"p1","hand":"left","session_key":"b","sequence_key":"2","split":"test"},
+    {"sample_key":"s3","subject_key":"p2","hand":"left","session_key":"a","sequence_key":"3","split":"enroll"},
+    {"sample_key":"s4","subject_key":"p2","hand":"left","session_key":"b","sequence_key":"4","split":"test"}
+  ],
+  "verification_scores": [
+    {"genuine":true,"score":0.90},
+    {"genuine":true,"score":0.75},
+    {"genuine":false,"score":0.45},
+    {"genuine":false,"score":0.20}
+  ],
+  "identification_probes": [
+    {"probe_key":"q1","expected_identity_key":"p1","known":true,"candidates":[
+      {"identity_key":"p1","score":0.90},{"identity_key":"p2","score":0.40}]},
+    {"probe_key":"q2","expected_identity_key":"p2","known":true,"candidates":[
+      {"identity_key":"p1","score":0.55},{"identity_key":"p2","score":0.80}]},
+    {"probe_key":"q3","expected_identity_key":"","known":false,"candidates":[
+      {"identity_key":"p1","score":0.35},{"identity_key":"p2","score":0.30}]}
+  ]
+}

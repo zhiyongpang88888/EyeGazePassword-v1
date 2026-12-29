@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "config_version": "v0.9.0-engineering-defaults-1",
+  "generated_at_utc": "2026-11-25T00:00:00Z",
+  "dataset_id": "synthetic-fixture-only-no-biometric-claim",
+  "dataset_split_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "evidence_kind": "synthetic_fixture_algorithm_validation_only",
+  "calibrated": false,
+  "mode": "traditional-only",
+  "model_binding": {
+    "model_id": "",
+    "model_version": "",
+    "model_sha256": ""
+  },
+  "normalization": {
+    "traditional_minimum": 0.0,
+    "traditional_maximum": 1.0,
+    "deep_minimum": 0.0,
+    "deep_maximum": 1.0
+  },
+  "weights": {
+    "lbp": 0.40,
+    "gabor": 0.30,
+    "hog": 0.30,
+    "traditional": 1.0,
+    "deep": 0.0
+  },
+  "thresholds": {
+    "verification": 0.72,
+    "identification": 0.72,
+    "unknown_rejection": 0.72
+  }
+}
