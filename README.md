@@ -242,3 +242,9 @@ EyeGazePassword/
 - **标定时没有声音**：看控制台 `[VOICE]` 行和调试行 `voice=ON/OFF`。
   `English fallback` 表示系统没装中文语音、自动改用英文；`SAPI unavailable` 表示
   SAPI 初始化失败；也可能是按了 `V` 静音。Windows 语音/音频设备正常即可播报。
+
+## 课程设计扩展
+
+C++ 版默认使用全屏中文练习界面。D 切换摄像头调试画面，F 切换全屏，M 切换密码输入，H 切换控制模式。纯眼模式下加号降低向上选格的门槛，减号提高门槛。标定步骤仍使用原来的 K 键。
+
+新增九点对照测试和独立的 Python 横向两级输入版。详见 [改进与测试说明](GazePIN/NOTES.md) 及 [Python 运行说明](GazePIN/README.md)。下文原有操作说明中的默认控制方式与固定帧数以本节为准。
