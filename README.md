@@ -242,3 +242,15 @@ EyeGazePassword/
 - **标定时没有声音**：看控制台 `[VOICE]` 行和调试行 `voice=ON/OFF`。
   `English fallback` 表示系统没装中文语音、自动改用英文；`SAPI unavailable` 表示
   SAPI 初始化失败；也可能是按了 `V` 静音。Windows 语音/音频设备正常即可播报。
+
+## 自选题 · 非接触式掌纹识别系统
+
+[工程与环境配置](src/PalmPrintRecognition/README.md) · [三分钟演示和样图对照](src/PalmPrintRecognition/docs/DEMO.md) · [复现说明](src/PalmPrintRecognition/docs/REPRODUCTION.md)
+
+在普通 RGB 图片或摄像头画面中检测 21 个手部关键点，提取 256 × 256 掌心区域。通过 PQ1.1 采集质量检查后，融合 LBP、Gabor 和 HOG，支持左右手多模板注册、1:1 验证、1:N 识别、Top-3 候选和未知用户拒绝。
+
+掌纹工程独立构建，原有眼控解决方案和视频测试入口保持不变。
+
+1. 在 Windows x64 安装 MSVC v143、CMake、Ninja、Qt 6.12.0 和 OpenCV 5.0.0。进入 `src/PalmPrintRecognition`。
+2. 运行 `Build.cmd` 构建 Release 和 Debug，并分别执行 6 项测试。首次构建需获取两个定位模型和八张公开样图。网络限流时，可将环境变量 `PALMPRINT_ASSETS_DIR` 设为外部 `PalmPrint-Assets.zip` 或 `PalmPrint-Portable.zip` 的绝对路径，然后再次构建。
+3. 运行 `Run.cmd`，点击“检测示例左掌（非镜像）”，即可在无摄像头的情况下操作注册、验证和检索。源码中的 `portable` 目录仅用于制作运行包。

@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "release": "v0.9.0",
+  "audit_date": "2026-11-25",
+  "active_model": null,
+  "activation_status": "blocked_pending_legally_cleared_weight_real_inference_and_dataset_calibration",
+  "runtime": {
+    "name": "OpenCV DNN ONNX CPU backend",
+    "version": "5.0.0",
+    "source": "existing system dependency documented by the project",
+    "license": "Apache-2.0",
+    "new_dependency_added": false
+  },
+  "activation_required_fields": [
+    "model_id",
+    "model_version",
+    "source_url",
+    "license_spdx",
+    "license_url",
+    "training_data_license",
+    "conversion_process",
+    "sha256",
+    "asset_relative_path",
+    "input_contract",
+    "output_contract",
+    "backend",
+    "io"
+  ],
+  "required_contract": {
+    "input": "float32 NCHW [1,1,128,128], grayscale, scale 1/255",
+    "output": "float32 [1,2048], finite non-zero vector; application performs L2 normalization",
+    "matching": "cosine similarity, versioned normalization, then calibrated fusion"
+  },
+  "asset_policy": "Weights and runtime archives stay outside Git under PalmPrintAssets; the repository stores only manifests, license notices and hashes.",
+  "candidates": [
+    {
+      "name": "CCNet official checkpoints",
+      "source_url": "https://github.com/Zi-YuanYang/CCNet",
+      "license_status": "not_activated_no_explicit_repository_or_weight_license_verified",
+      "training_data_status": "dataset redistribution_and_training_terms_not_established_for_project",
+      "decision": "Not downloaded or converted; cannot form a verified permission chain."
+    },
+    {
+      "name": "Third-party CCNet ONNX export",
+      "source_url": "https://huggingface.co/kyereboatengcaleb/palm-ccnet-onnx",
+      "license_status": "other_upstream_permission_not_established",
+      "training_data_status": "upstream_terms_not_established",
+      "decision": "Not adopted; third-party conversion does not establish upstream weight or dataset permission."
+    },
+    {
+      "name": "PPNet",
+      "source_url": "https://github.com/xuliangcs/ppnet",
+      "license_status": "CC-BY-NC-4.0_code_repository_only",
+      "training_data_status": "checkpoint_and_training_dataset_permission_chain_not_verified",
+      "decision": "Not activated; code license alone is insufficient for an exact weight artifact."
+    }
+  ]
+}

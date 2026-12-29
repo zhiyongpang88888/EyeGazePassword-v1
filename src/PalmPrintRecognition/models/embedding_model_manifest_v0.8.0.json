@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "release": "v0.8.0",
+  "audit_date": "2026-11-25",
+  "active_model": null,
+  "activation_status": "blocked_pending_legally_cleared_weight_and_real_model_validation",
+  "runtime": {
+    "name": "OpenCV DNN ONNX CPU backend",
+    "version": "5.0.0",
+    "new_dependency_added": false,
+    "notes": "The project reuses the already verified OpenCV 5 dependency. No ONNX Runtime SDK/package was downloaded, installed, vendored, or committed for v0.8.0."
+  },
+  "required_contract": {
+    "input": "float32 NCHW [1,1,128,128], grayscale, scale 1/255",
+    "output": "float32 [1,2048], finite non-zero vector; application performs L2 normalization",
+    "matching": "cosine similarity followed by configured score normalization"
+  },
+  "expected_asset_path": "../PalmPrintAssets/models/embedding/palm_embedding.onnx",
+  "candidates": [
+    {
+      "name": "CCNet official checkpoints",
+      "source": "https://github.com/Zi-YuanYang/CCNet",
+      "paper_doi": "10.1109/TIFS.2023.3306104",
+      "license_status": "not_activated_no_explicit_repository_license_verified",
+      "weight_status": "not_downloaded",
+      "sha256": null,
+      "decision": "The official repository publishes Tongji/IITD checkpoints but no explicit reusable license was verified, so neither checkpoint nor a derived ONNX was adopted."
+    },
+    {
+      "name": "Third-party CCNet ONNX export",
+      "source": "https://huggingface.co/kyereboatengcaleb/palm-ccnet-onnx",
+      "license_status": "other_upstream_permission_not_established",
+      "weight_status": "not_downloaded",
+      "sha256": null,
+      "decision": "The model card labels the license as other and tells users to confirm upstream/dataset terms; it is not a legally cleared project asset."
+    },
+    {
+      "name": "PPNet",
+      "source": "https://github.com/xuliangcs/ppnet",
+      "license_status": "CC-BY-NC-4.0_code_repository",
+      "weight_status": "not_downloaded_or_exported",
+      "sha256": null,
+      "decision": "A clear non-commercial code license exists, but no project-verified ONNX export, exact checkpoint hash, and inference contract were available during this release."
+    }
+  ]
+}

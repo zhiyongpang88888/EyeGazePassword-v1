@@ -1,0 +1,27 @@
+﻿PalmPrintRecognition | Windows x64 runtime notices
+
+Qt 6.12.0 — Copyright (C) The Qt Company Ltd. and other contributors.
+QtCore, QtGui, QtWidgets, QtSql and the platforms, SQLite and style plugins are dynamically linked.
+The Qt components are provided under GNU Lesser General Public License version 3.
+See Qt/LICENSE.txt for the LGPLv3 and GPLv3 texts. Qt/qtbase-6.12.0.spdx lists components and notices.
+The unmodified corresponding source for Qt Base is in Qt/qtbase-025bdad1.zip.
+Source revision: https://github.com/qt/qtbase/tree/025bdad181de241e81bf853c8a2d7bf3d19261a9
+Qt/config_qtbase.opt lists the configuration options of the installed build.
+You may modify, debug and replace these libraries, including reverse engineering to debug such modifications.
+Close the app, make a backup and replace Qt6*.dll and corresponding plugins with an ABI-compatible x64 release build.
+qt.conf selects the local plugins directory. No installer, registration or signature check is required.
+
+OpenCV 5.0.0 — https://github.com/opencv/opencv/tree/5.0.0
+Apache License 2.0. See Apache-2.0.txt, OpenCV/COPYRIGHT.txt and the bundled third-party notices.
+This software is based in part on the work of the Independent JPEG Group.
+The runtime contains opencv_world500.dll and the Windows Media Foundation camera plugin.
+No FFmpeg plugin is distributed in this package.
+
+Microsoft Visual C++ v143 x64 release runtime — Copyright (c) Microsoft Corporation.
+These application-local files originate from Microsoft.VC143.CRT in the Visual Studio redistributable directory.
+They are governed by the applicable Microsoft Software License Terms.
+https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files
+
+MediaPipe Hand Landmarker — see MODELS.txt, Apache-2.0.txt and the MediaPipe model card.
+Wikimedia Commons images — see SAMPLES.txt for the individual authors, links, licenses and thumbnail status.
+The respective third-party licenses apply to their own components.
