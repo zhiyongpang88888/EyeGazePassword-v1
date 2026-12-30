@@ -242,3 +242,43 @@ EyeGazePassword/
 - **标定时没有声音**：看控制台 `[VOICE]` 行和调试行 `voice=ON/OFF`。
   `English fallback` 表示系统没装中文语音、自动改用英文；`SAPI unavailable` 表示
   SAPI 初始化失败；也可能是按了 `V` 静音。Windows 语音/音频设备正常即可播报。
+
+
+---
+
+## 学生改进与任务6扩展说明（何秋妍 / 26308064）
+
+- 开发分支：`dev-何秋妍-26308064`
+- Fork 仓库：`https://github.com/swina439/EyeGazePassword-v1`
+- 详细报告：`docs/AI协作报告_何秋妍_26308064.pdf`（同目录另有 `.docx` 与 `.md`）
+- 运行截图：`docs/images/pc/`（桌面端）、`docs/images/ios/`（iPhone 真机）
+
+### 已实现扩展项
+
+- **E4 交互防抖**：新增 `src/OneEuroFilter.h`，用 One Euro 自适应滤波替代固定指数平滑；自动量程设上限（extX 0.45 / extY 0.35），X/Y 非对称放大（x*1.15、y*1.45）；九宫格采用分轴阈值 deadX=0.22、deadY=0.16、idle=0；5 帧多数投票且仅有效瞳孔帧参与；眨眼/丢瞳孔时保留上次稳定格，不重置进度；仅切换目标格时清零进度；dwell 约 18 帧（0.6 秒）；视线离开九宫格超过 5 秒自动清空已输入 PIN。
+- **E5 密码安全**：新增 `src/Sha256.h`；密码不再明文存 `data/password.txt`，改为 `data/password.cfg` 保存随机 salt 与 `sha256(salt+pin)`；连续错误 3 次非阻塞锁定 30 秒，`isLocked()` 每帧查询剩余秒数，状态栏显示 `LOCKED XXs`，不冻结视频循环；按 `C` 改为窗口内非阻塞改密弹窗（0~9 输入、Backspace、Enter 确认、ESC 取消）。
+- **E7 配置化与工程化**：新增 `data/config.ini`，管理 dead_zone、idle_zone、dwell_frames、majority_window、majority_min_hits、rollback_frames、leave_clear_seconds；配置缺失自动回退默认值；新增 `--frames`、`--no-gui`、`--loop` 参数，支持 CI 冒烟。
+- **UI 与启动页**：新增启动说明页（按 `P` 直接进入密码模式，按空格/其他键进入 GAZE DEMO，ESC 退出）；窗口按屏幕约 85% 放大，九宫格约 78%；`putTextFit` 自动缩放文字防截断；顶部/底部半透明面板、右侧 QUICK GUIDE、状态徽章；OpenCV 不支持中文/表情，因此使用 ASCII 颜文字与英文提示避免乱码。
+- **任务6 手机端扩展（iOS 真机）**：在 `ios/EyeGazePasswordiOS/` 下完成 SwiftUI + AVFoundation + Vision 真机 Demo（`ContentView.swift`、`EyeGazePasswordiOSApp.swift`）。使用 `VNDetectFaceLandmarksRequest` 输出人脸框、左右瞳孔与左右眼框；瞳孔相对眼框偏移，启动 20 帧自动零位，自动量程与 X/Y 放大，0.70 秒 dwell，眨眼暂停；提供 Recenter、Flip X/Y、Keypad 对照按钮；真机演示密码调整为 `5555`（中央格最稳），连续凝视 5 四次显示 `ACCESS GRANTED`，Keypad 可测 `WRONG PASSWORD`。真机截图见 `docs/images/ios/`。
+
+### 新增文件与配置
+
+- `src/OneEuroFilter.h`：One Euro 平滑
+- `src/Sha256.h`：单文件 SHA-256
+- `src/PasswordGate.h/.cpp`：加盐密码、非阻塞锁定、改密
+- `src/GazeTracker.h/.cpp`：检测、自动量程、平滑
+- `src/main.cpp`：参数解析、启动页、多数投票、进度、UI、改密弹窗
+- `data/config.ini`：阈值与交互参数
+- `ios/EyeGazePasswordiOS/ContentView.swift`、`EyeGazePasswordiOSApp.swift`：iOS 真机 Demo
+- `docs/AI协作报告_何秋妍_26308064.pdf` / `.docx` / `.md`
+- `docs/images/pc/`、`docs/images/ios/`：桌面与 iOS 运行截图
+
+> 注意：`data/password.cfg`、`data/calibration.yml`、`x64/`、`.vs/` 为运行时生成或本地缓存，不提交仓库。
+
+### 常用运行与验证
+
+```bat
+x64\Release\EyeGazePassword.exe
+x64\Release\EyeGazePassword.exe --camera 1
+x64\Release\EyeGazePassword.exe --video data\test.avi --loop
+x64\Release\EyeGazePassword.exe --video data\test.avi --frames 120 --no-gui
