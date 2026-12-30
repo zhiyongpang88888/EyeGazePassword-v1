@@ -121,8 +121,11 @@ static void layoutGrid(GridUI& g, const cv::Rect& area)
 // 由视线偏移 (-1..1) 推出宫格行列
 // idle：正中央很小的"待机区"，避免发呆时在 5 附近抖动
 // dead：三段分界线，大于它才到左右/上下列
+// 左右优化：低分辨率摄像头下，水平眼球位移通常小于原始 ±0.35
+// 分界线。将分界收紧到 ±0.18，并缩小中心待机区，使左右和四角更容易触发。
+// 该阈值仍保留为参数，便于现场根据摄像头和坐姿调整。
 static bool gazeToCell(const cv::Point2f& gaze, int& r, int& c,
-                       float dead = 0.35f, float idle = 0.15f)
+                       float dead = 0.18f, float idle = 0.10f)
 {
     if (std::fabs(gaze.x) < idle && std::fabs(gaze.y) < idle) return false;
     c = gaze.x < -dead ? 0 : (gaze.x > dead ? 2 : 1);
