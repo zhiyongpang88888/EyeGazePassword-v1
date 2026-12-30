@@ -1,17 +1,20 @@
 // EyeGazePassword - 课设 demo 主程序
 // 功能：摄像头采集 / 人脸检测 / 人眼检测 / 九宫格视线追踪 / 头+眼融合控制 / 密码输入
 // 按键：ESC或Q退出，R重新输入密码，M切换模式，H切换控制模式(融合/眼睛/头部)，
-//       C重置头部中立位，P开关头部转角项
+//       C重置头部中立位，P开关头部转角项，Enter/眨眼确认密码，Backspace退格
 // 菜单：文件-退出；模式-切换/重置/控制模式；帮助-关于
 #include <opencv2/opencv.hpp>
 #include <iostream>
 #include <string>
 #include <cmath>
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include "GazeTracker.h"
 #include "PasswordGate.h"
 #include "VoiceGuide.h"
+#include "AppConfig.h"
+#include "BlinkDetector.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -350,6 +353,8 @@ int main(int argc, char** argv)
     bool autoCalib = false;     // --calibrate：启动即进入引导式标定
     bool loopVideo = false;     // --loop：循环播放视频，便于无摄像头验证标定
     bool noGui = false;         // --no-gui：不创建窗口/不渲染（CI 冒烟测试、纯算法验证用）
+    std::string configPath;     // --config：指定配置文件路径（默认 data/config.ini）
+    std::string newPassword;    // --set-password：修改密码并退出
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--camera" && i + 1 < argc)      { camIndex = std::atoi(argv[++i]); camSpecified = true; }
@@ -358,6 +363,28 @@ int main(int argc, char** argv)
         else if (a == "--calibrate")              { autoCalib = true; }
         else if (a == "--loop")                   { loopVideo = true; }
         else if (a == "--no-gui")                 { noGui = true; }
+        else if (a == "--config" && i + 1 < argc)       { configPath = argv[++i]; }
+        else if (a == "--set-password" && i + 1 < argc) { newPassword = argv[++i]; }
+    }
+
+    AppConfig cfg;
+    cfg.load(configPath);
+
+    PasswordGate gate;
+    {
+        PasswordGate::Options popt;
+        popt.lockAttempts = cfg.passwordLockAttempts;
+        popt.lockSeconds  = cfg.passwordLockSeconds;
+        popt.filePath     = cfg.passwordFile;
+        gate.init(popt);
+    }
+    if (!newPassword.empty()) {          // 只改密码，不需要摄像头
+        if (gate.setNewPassword(newPassword)) {
+            std::cout << "[PWD] password updated in " << gate.filePath() << "\n";
+            return 0;
+        }
+        std::cerr << "[ERROR] cannot write password file " << gate.filePath() << "\n";
+        return 1;
     }
 
     GazeTracker tracker;
@@ -423,10 +450,47 @@ int main(int argc, char** argv)
     }
 
     GridUI grid;
-    PasswordGate gate;
+    grid.dwellFrames = cfg.dwellFrames;
+
+    // 视线灵敏度倍率（配置 gaze.sensitivity；运行中可按 [ / ] 微调）
+    float gazeSensitivity = std::max(0.5f, std::min(4.0f, cfg.gazeSensitivity));
+
+    BlinkDetector blink;
+    blink.minClosedFrames = cfg.blinkMinClosedFrames;
+    blink.maxClosedFrames = cfg.blinkMaxClosedFrames;
+    blink.cooldownMs = cfg.blinkCooldownMs;
+
     bool passwordMode = false;
     int calibCooldown = 0;   // 标定结束后短暂禁止选格，避免残留视线误选
     int calibToast = 0;      // “标定完成”提示持续时间（帧）
+    int blinkFlash = 0;      // 触发眨眼后画面提示显示若干帧
+
+    // 回车 / 眨眼确认：密码模式下校验已输入的 4 位密码
+    auto confirmPassword = [&]() {
+        if (!passwordMode) return;
+        const int before = gate.state();
+        if (before == 1 || before == 2) {
+            gate.clear();
+            std::cout << "[PWD] cleared by confirm\n";
+            return;
+        }
+        if (gate.locked()) {
+            std::cout << "[PWD] locked, " << gate.lockSecondsLeft() << "s left\n";
+            return;
+        }
+        if (!gate.isComplete()) {
+            std::cout << "[PWD] need " << PasswordGate::kLen << " digits\n";
+            return;
+        }
+        gate.submit();
+        if (gate.locked())
+            std::cout << "[PWD] wrong x" << gate.maxAttempts()
+                      << ", locked " << gate.lockSecondsLeft() << "s\n";
+        else
+            std::cout << "[PWD] confirm -> "
+                      << (gate.state() == 1 ? "ACCESS GRANTED" : "WRONG PASSWORD")
+                      << " (failed " << gate.failedAttempts() << "/" << gate.maxAttempts() << ")\n";
+    };
 
     cv::Mat frame;
     int frameNo = 0;
@@ -445,6 +509,23 @@ int main(int argc, char** argv)
         cv::flip(frame, frame, 1); // 镜像，符合照镜子习惯
 
         TrackResult tr = tracker.process(frame);
+
+        // ---------- 眨眼确认（闭眼=回车） ----------
+        // 用"有脸、瞳孔连续丢失几帧后又恢复"判断一次眨眼；标定中不触发
+        int pupilsNow = 0;
+        for (const auto& e : tr.eyes) if (e.hasPupil) ++pupilsNow;
+        bool blinkNow = false;
+        if (cfg.blinkEnabled && !tracker.isCalibrating())
+            blinkNow = blink.update(tr.faceFound, pupilsNow);
+        else
+            blink.reset();
+        if (blinkNow) {
+            blinkFlash = 20;
+            std::cout << "[BLINK] blink detected";
+            if (passwordMode) std::cout << " -> confirm";
+            std::cout << "\n";
+            if (passwordMode) confirmPassword();
+        }
 
         // 首帧检测已完成（OpenCV 并行后端已初始化），此时再初始化 SAPI
         // （--no-gui 的 CI 冒烟测试不初始化语音，避免无人值守时播报）
@@ -531,13 +612,15 @@ int main(int argc, char** argv)
 
         int curR = -1, curC = -1;
         // 标定中/冷却期不选格；没脸时不选格，避免视线归零后自动"选 5"
+        // 灵敏度：把融合后的控制量乘一个倍率，再做宫格映射（更容易够到边缘格）
+        const cv::Point2f scaledGaze(tr.gaze.x * gazeSensitivity, tr.gaze.y * gazeSensitivity);
         bool aiming = !tracker.isCalibrating() && calibCooldown <= 0
-                   && tr.faceFound && gazeToCell(tr.gaze, curR, curC);
-        // 简单防抖：连续 3 帧落在同一格才算数
+                   && tr.faceFound && gazeToCell(scaledGaze, curR, curC, cfg.gazeDead, cfg.gazeIdle);
+        // 简单防抖：连续稳定帧数由配置项 gaze.stableFrames 决定
         static int lastR = -1, lastC = -1, same = 0;
         if (aiming && curR == lastR && curC == lastC) same++;
         else { same = 0; lastR = curR; lastC = curC; }
-        bool stable = aiming && same >= 3;
+        bool stable = aiming && same >= cfg.stableFrames;
 
         // 调试：眼/头/融合三路数值。head 长期为 0 说明没检到脸或转角项被关掉；
         // ctl 长期在 (-0.15,0.15) 说明还停在待机区，要往格子方向看（或动动头）
@@ -548,9 +631,10 @@ int main(int argc, char** argv)
                      tr.gaze.x, tr.gaze.y, stable ? "  aiming" : "");
             cv::putText(canvas, dbg, cv::Point(10, 84),
                         cv::FONT_HERSHEY_SIMPLEX, 0.55, cv::Scalar(255, 255, 0), 1);
-            snprintf(dbg, sizeof(dbg), "cell=(%d,%d)  Ctrl:%s  pose:%s",
+            snprintf(dbg, sizeof(dbg), "cell=(%d,%d)  Ctrl:%s  pose:%s  sens=%.1f",
                      curR, curC, ctrlName(tracker.controlMode()),
-                     tracker.poseEnabled() ? (tr.poseFresh ? "on" : "hold") : "off");
+                     tracker.poseEnabled() ? (tr.poseFresh ? "on" : "hold") : "off",
+                     gazeSensitivity);
             cv::putText(canvas, dbg, cv::Point(10, 106),
                         cv::FONT_HERSHEY_SIMPLEX, 0.55, cv::Scalar(255, 255, 0), 1);
 
@@ -593,18 +677,43 @@ int main(int argc, char** argv)
                             cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(0, 255, 0), 2);
                 --calibToast;
             } else {
-                std::string status = passwordMode ? "Mode: PASSWORD (demo pw = 1234)" : "Mode: GAZE DEMO";
-                if (gate.state() == 1) status += "  >> ACCESS GRANTED";
-                if (gate.state() == 2) status += "  >> WRONG PASSWORD";
+                std::string status = passwordMode ? "Mode: PASSWORD" : "Mode: GAZE DEMO";
+                cv::Scalar statusColor(255, 255, 255);
+                if (gate.locked()) {
+                    status += "  >> LOCKED " + std::to_string(gate.lockSecondsLeft()) + "s";
+                    statusColor = cv::Scalar(0, 0, 255);
+                } else if (gate.state() == 1) {
+                    status += "  >> ACCESS GRANTED";
+                    statusColor = cv::Scalar(0, 255, 0);
+                } else if (gate.state() == 2) {
+                    status += "  >> WRONG PASSWORD (" + std::to_string(gate.failedAttempts())
+                            + "/" + std::to_string(gate.maxAttempts()) + ")";
+                    statusColor = cv::Scalar(0, 165, 255);
+                }
                 cv::putText(canvas, status, cv::Point(10, frame.rows - 40),
-                            cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(255, 255, 255), 2);
+                            cv::FONT_HERSHEY_SIMPLEX, 0.7, statusColor, 2);
 
-                // 已输入的密码用 * 显示
-                std::string mask(gate.entered().size(), '*');
-                mask += std::string(PasswordGate::kLen - gate.entered().size(), '_');
-                cv::putText(canvas, "PIN: " + mask, cv::Point(10, frame.rows - 12),
-                            cv::FONT_HERSHEY_SIMPLEX, 0.9, cv::Scalar(0, 255, 255), 2);
+                // 已输入的密码用 * 显示；满 4 位后提示回车/眨眼确认
+                if (gate.locked()) {
+                    cv::putText(canvas, "PIN: LOCKED", cv::Point(10, frame.rows - 12),
+                                cv::FONT_HERSHEY_SIMPLEX, 0.9, cv::Scalar(0, 0, 255), 2);
+                } else {
+                    std::string mask(gate.entered().size(), '*');
+                    mask += std::string(PasswordGate::kLen - gate.entered().size(), '_');
+                    if (gate.isComplete() && gate.state() == 0)
+                        mask += "  (Enter / blink to confirm)";
+                    cv::putText(canvas, "PIN: " + mask, cv::Point(10, frame.rows - 12),
+                                cv::FONT_HERSHEY_SIMPLEX, 0.9, cv::Scalar(0, 255, 255), 2);
+                }
             }
+        }
+
+        // 眨眼触发后的短提示
+        if (blinkFlash > 0) {
+            cv::putText(canvas, "BLINK = CONFIRM",
+                        cv::Point(canvas.cols - 240, 30),
+                        cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(0, 255, 255), 2);
+            --blinkFlash;
         }
 
         int key = -1;
@@ -699,6 +808,21 @@ int main(int argc, char** argv)
             if (key == 'p' || key == 'P') {                      // 头部转角项开关（调符号用）
                 tracker.setPoseEnabled(!tracker.poseEnabled());
                 std::cout << "[HEAD] pose term " << (tracker.poseEnabled() ? "ON" : "OFF") << "\n";
+            }
+            if (key == '[') {                                    // 灵敏度 -0.1（够不到边缘格时相反操作）
+                gazeSensitivity = std::max(0.5f, gazeSensitivity - 0.1f);
+                std::cout << "[GAZE] sensitivity=" << gazeSensitivity << "\n";
+            }
+            if (key == ']') {                                    // 灵敏度 +0.1
+                gazeSensitivity = std::min(4.0f, gazeSensitivity + 0.1f);
+                std::cout << "[GAZE] sensitivity=" << gazeSensitivity << "\n";
+            }
+            // 回车（小键盘也是 13）= 确认；与眨眼确认走同一个入口
+            if (passwordMode && (key == 13 || key == 10)) confirmPassword();
+            // 退格：删除最后一位
+            if (passwordMode && key == 8) {
+                gate.backspace();
+                std::cout << "[KEY-kbd] backspace  password=" << gate.entered() << "\n";
             }
             // 键盘数字路：与眼控同一入口，方便对比测试（仅密码模式）
             if (passwordMode && key >= '1' && key <= '9') {
