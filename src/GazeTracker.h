@@ -8,8 +8,11 @@ struct EyeInfo {
     bool hasPupil = false;
 };
 
-// 控制模式：融合（头+眼）/ 只用眼睛 / 只用头部
-enum class ControlMode { Fused = 0, EyeOnly = 1, HeadOnly = 2 };
+// 控制模式：融合（头+眼）/ 只用眼睛 / 只用头部 / 相对增益头控
+// RELATIVE（相对增益头控）移植自学生项目（25308202 许宇轩）的
+// HeadPoseEstimator + GazeMapper：双眼中点相对中性位的偏移，乘可调增益后
+// 直接映射成屏幕位置（含死区 + 增益调节），详见 头动控制改进说明.md
+enum class ControlMode { Fused = 0, EyeOnly = 1, HeadOnly = 2, Relative = 3 };
 
 // 引导式标定结果：把原始通道值线性映射到 [-1,1]
 // 每个通道独立有效，某个通道标定失败时可以保留旧值或退回自动量程
@@ -34,6 +37,8 @@ struct TrackResult {
     bool poseFresh = false;             // 本帧姿态项是新测的（false=丢检保持）
     // 当前模式下的控制量，范围 [-1,1]，(0,0) 表示待机区 —— 九宫格只消费这一个
     cv::Point2f gaze = {0.f, 0.f};
+    // RELATIVE 模式用的归一化头动信号（双眼中点优先，否则人脸中心）[0,1]
+    cv::Point2f relSignal = {0.5f, 0.5f};
 };
 
 // 【任务2/3/4】人脸检测 + 人眼检测 + 视线估计（眼睛 + 头部双通道融合）
@@ -67,6 +72,26 @@ public:
 
     void setPoseEnabled(bool on) { poseEnabled_ = on; }
     bool poseEnabled() const { return poseEnabled_; }
+
+    // ---------- 相对增益头控（RELATIVE 模式，移植自学生项目的 GazeMapper） ----------
+    // 标定：记录"中性位置"（自然坐姿时双眼中点的归一化坐标），去极值平均
+    void beginNeutralCalibration();          // 开始采集中性位置
+    void addNeutralSample(const cv::Point2f& signal);
+    bool finishNeutralCalibration();         // 结束并计算中性位置（去极值平均）
+    bool neutralCalibrated() const { return neutralCalibrated_; }
+    cv::Point2f neutralSignal() const { return neutralSignal_; }
+
+    // 相对控制映射：cursor[0,1] = 0.5 + gain * (signal - neutral)，带死区
+    //   signal 为归一化双眼中点坐标；返回归一化屏幕坐标 [0,1]（已裁剪）
+    cv::Point2f mapRelative(const cv::Point2f& signal) const;
+    // 相对控制输出（含 EMA 平滑）：cursor 经指数滑动平均后再交给九宫格，
+    // 压掉单帧检测抖动；重标/切换模式时调用 resetRelativeSmooth() 清掉旧状态
+    cv::Point2f mapRelativeSmoothed(const cv::Point2f& signal);
+    void resetRelativeSmooth() { relSmoothInit_ = false; relSmooth_ = cv::Point2f(0.5f, 0.5f); }
+    void setRelativeGain(float g) { relativeGain_ = g; }
+    float relativeGain() const { return relativeGain_; }
+    // 相对控制用的信号：优先双眼中点（与本地项目一致），否则人脸中心；返回归一化 [0,1]
+    cv::Point2f relativeSignal(const TrackResult& r, const cv::Size& frameSize) const;
 
     // ---------- 引导式标定（先眼通道 5 点，再头通道 5 点） ----------
     void startCalibration();                 // 按键 K / 菜单
@@ -157,6 +182,15 @@ private:
     cv::Point2f smoothHead_{0.f, 0.f};
     float extTx_ = 0.10f, extTy_ = 0.10f;   // 平移量程（脸宽的 10% 起步）
     float extPx_ = 0.006f, extPy_ = 0.006f; // 转角量程（脸宽的 0.6% 起步）
+
+    // ---------- 相对增益头控（RELATIVE 模式） ----------
+    cv::Point2f neutralSignal_{0.5f, 0.5f};   // 标定得到的中性位置（归一化）
+    float relativeGain_ = 4.0f;               // 灵敏度（光标 = 中心 + gain*(signal-neutral)）
+    std::vector<cv::Point2f> neutralSamples_; // 中性位置采样
+    bool neutralCalibrated_ = false;
+    cv::Point2f lastRelSignal_{0.5f, 0.5f};   // 最近一次相对信号（丢脸时保持）
+    cv::Point2f relSmooth_{0.5f, 0.5f};       // EMA 平滑后的相对光标（[0,1]）
+    bool relSmoothInit_ = false;              // 首帧直接取当前值，避免从 (0.5,0.5) 爬上来
 
     // ---------- 输出 ----------
     cv::Point2f lastCtl_{0.f, 0.f};

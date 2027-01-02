@@ -68,6 +68,7 @@ x64\Debug\EyeGazePassword.exe --video data\headmove.avi --calibrate --frames 700
 > `--calibrate`：启动即进入引导式标定；`--frames N`：只处理 N 帧后退出；
 > `--loop`：循环播放视频（无摄像头时验证标定流程用）；
 > `--no-gui`：不创建窗口、不渲染，只跑算法管线（GitHub Actions 冒烟测试用）。
+> `--control fused|eye|head|relative`：启动时的控制模式（默认 fused）。
 > 用视频播放时若提示缺少 `opencv_videoio_ffmpeg490_64.dll`，把 OpenCV `bin` 下的该 DLL
 > 复制到 exe 同级目录即可。
 
@@ -78,10 +79,12 @@ x64\Debug\EyeGazePassword.exe --video data\headmove.avi --calibrate --frames 700
 | `ESC` / `Q` | 退出（标定中 `ESC` 只取消标定） |
 | `M` | 切换「视线演示 / 密码输入」模式 |
 | `R` | 清空已输入密码 |
-| `H` | 切换控制模式：**融合(头+眼)** → 纯眼 → 纯头 |
+| `H` | 切换控制模式：**融合(头+眼)** → 纯眼 → 纯头 → RELATIVE（相对增益头控） |
 | `K` | 开始引导式标定：先眼 5 点、再头 5 点，完成后自动保存 |
 | `X` | 清除标定并删除 `data/calibration.yml`，回到自动量程 |
 | `C` | 重取零位（有标定时把当前姿态设为标定中心并保存） |
+| `N` | （RELATIVE 模式）开始 2.5s 中性位置标定 |
+| `+` / `-` | （RELATIVE 模式）调增益（默认 4.0，±0.25） |
 | `P` | 开关头部「转角项」（若转头方向反了，可先关掉只留平移项） |
 | `V` | 开关语音指导（标定全过程中文优先播报；无中文语音时自动用英文） |
 
@@ -118,7 +121,7 @@ x64\Debug\EyeGazePassword.exe --video data\headmove.avi --calibrate --frames 700
 | 文件 → 退出 | 关闭程序（等价 ESC） |
 | 模式 → 切换 视线/密码 模式 | 等价 `M` 键 |
 | 模式 → 重置密码 | 等价 `R` 键 |
-| 模式 → 切换控制模式 | 等价 `H` 键（融合 / 纯眼 / 纯头） |
+| 模式 → 切换控制模式 | 等价 `H` 键（融合 / 纯眼 / 纯头 / RELATIVE） |
 | 模式 → 重置零位/中立位 | 等价 `C` 键 |
 | 模式 → 开始眼/头引导式标定 | 等价 `K` 键 |
 | 模式 → 清除标定，回到自动量程 | 等价 `X` 键 |
@@ -133,7 +136,7 @@ OpenCV 窗口过程接管 `WM_COMMAND`——扩展菜单项可作为课设的入
 界面为**单栏**：整块是视频画面，3×3 九宫格**半透明覆盖在画面正中央**
 （看正前稍偏 = 5，看左上 = 1，方向与屏幕位置一致，所见即所得）。
 
-**控制量 = 头动 + 眼动融合**（默认 `Fused`，`H` 可切换三种模式）：
+**控制量 = 头动 + 眼动融合**（默认 `Fused`，`H` 可切换 4 种模式，含 RELATIVE 相对增益头控）：
 
 - **头通道**：脸框中心相对中立位的**平移**（主力，权重 0.7）+ 眼中点相对脸框的**转角**
   （转头方向推断，权重 0.3，`P` 可关）；两项各自做自动量程（有标定时改用标定 center/scale），
@@ -179,7 +182,7 @@ OpenCV 窗口过程接管 `WM_COMMAND`——扩展菜单项可作为课设的入
 - 转头时光标**反向**移动 → 转角项符号问题，按 `P` 关掉转角项（只剩平移项，方向必对），
   或把 `GazeTracker.cpp` 里 `lastPose_` 的取负号去掉；
 - 十字一直压在最上面一行 → 按 `C` 重新取零位（也可能是真的在往下看）；
-- 想对比头/眼各自贡献 → 按 `H` 在 融合/纯眼/纯头 之间切换，看调试行 `ctl=` 的差异；
+- 想对比头/眼各自贡献 → 按 `H` 在 融合/纯眼/纯头/RELATIVE 之间切换，看调试行 `ctl=` 的差异；
 - 以上都是报告里"标定、防抖"改进项（E1/E4）的素材。
 
 ## 目录结构
@@ -199,12 +202,15 @@ EyeGazePassword/
 ├── tools/                       # 离线验证 / 评分工具（不参与主工程编译）
 │   ├── probe.cpp                #   跑视频/摄像头，导出 eye/head/ctl 时序 CSV + 统计
 │   ├── build_probe.bat          #   单独编译 probe（ASCII 脚本，注意 /MDd 要与调试版 OpenCV 一致）
+│   ├── eye_test.cpp             #   瞳孔定位离线评测（合成眼睛图，对照 OTSU 基线）
+│   ├── build_eye_test.bat       #   单独编译 eye_test
 │   ├── grade.py                 #   CI 自动评分脚本（编译/警告/冒烟/扩展/文档）
 │   ├── leaderboard.py           #   汇总各 PR 分数 → SCOREBOARD.md
 │   └── make_test_video.py       #   兜底：仓库缺测试视频时生成随机噪声视频
 ├── src/
 │   ├── main.cpp                 # 采集、菜单、九宫格 UI、主循环、按键（含 --no-gui）
 │   ├── GazeTracker.h/.cpp       # 人脸 + 眼睛 + 瞳孔 + 眼/头双通道 + 融合 + 引导式标定
+│   ├── PupilLocator.h/.cpp      # （改进）Hough 圆瞳孔定位 + 暗度打分 + 最暗点兜底
 │   ├── VoiceGuide.h/.cpp        # Windows SAPI 语音指导（标定步骤播报）
 │   └── PasswordGate.h/.cpp      # 密码缓冲与校验
 ├── PROJECT_PLAN.md              # 项目规划 / 评分点 / 扩展方向（含手机 App）
@@ -224,6 +230,62 @@ EyeGazePassword/
 4. **密码安全**：密码改存文件 + SHA-256 加盐哈希，支持修改密码、错误次数锁定；
 5. **UI**：Qt/ImGui 重写界面，支持中文、数字键盘鼠标混合输入；
 6. **手机 App**（任务 6）：算法核心已与 UI 解耦（`GazeTracker` 只吃 `cv::Mat`），可按 `PROJECT_PLAN.md` 中的思路移植到安卓 NDK / 鸿蒙 / iOS。
+
+## 本仓库的改进（学生 PR：25308202-许宇轩-瞳孔定位）
+
+针对 `PROJECT_PLAN.md` 第 3 节"瞳孔定位粗糙"的缺陷，新增了**基于 Hough 圆的瞳孔定位**模块：
+
+| 项 | 原实现（`GazeTracker::findPupil`） | 本次改进（`src/PupilLocator.*`） |
+|---|---|---|
+| 定位方式 | OTSU 自适应阈值 + 全暗区质心 | 2× 放大 → NL-means 去噪 → 直方图均衡 → `HoughCircles` 圆检测 |
+| 抗干扰 | 眼睑阴影/反光会把质心拉偏 | 多候选圆按"圆内平均灰度最暗"打分选真瞳孔；Hough 无结果时退回最暗点 |
+| 复用 | 写死在 `GazeTracker` 里 | 独立类，`main.cpp` 可单独调用，方便单测 |
+| 评测 | 无 | `--pupil-test`（合成眼睛图，225 例：平均误差 0.68px，原 OTSU 23.2px） |
+
+- 新增命令行开关 `--pupil-test`：跑完 225 例合成眼睛定位后打印 `[PUPIL-TEST]` 结果并退出（不打开摄像头）。
+  默认只跑无噪声档位（25 例，冒烟用）；设环境变量 `PUPIL_TEST_FULL=1` 跑完整 3 档噪声 225 例。
+- 新增离线评测工具 `tools/eye_test.cpp`（`eye_test [pupil|baseline] [repeats]`），`tools/build_eye_test.bat` 单独编译，
+  不参与主工程编译；`baseline` 模式复刻原 OTSU 质心法做对照组。
+- 详细说明与实验数据见 [`瞳孔定位改进说明.md`](瞳孔定位改进说明.md)。
+
+### 头动控制：相对增益头控（RELATIVE 模式）
+
+把本地项目（25308202 许宇轩）的**头动捕捉思路** —「中性位置标定 + 相对控制 + 可调增益 + 死区」 —
+移植进本仓库的控制模式，作为第 4 种模式 **RELATIVE**（与原有的 融合/纯眼/纯头 并列）：
+
+- **信号**：双眼中点优先（双眼中点比人脸中心更稳、对转头响应更好），没检到双眼时退回人脸中心；
+- **中性位置标定**：`N` 键（或 `H` 切到 RELATIVE 时自动开始）—— 正对屏幕、自然坐姿保持 **2.5 秒**，
+  采集中性位置（去极值平均：剔除 20% 两端异常样本，避免偶尔的头部偏移拉偏）；
+- **相对控制**：`cursor[0,1] = 0.5 + gain × (signal − neutral)`，带死区 0.015（平滑过渡，中心不发飘），
+  再过一层 EMA 平滑（`ema=0.5`，压掉单帧抖动），结果映射回本框架的 `[-1,1]` 控制量；
+  默认 `gain = 4.0`，`+` / `-` 键实时调灵敏度（±0.25）；
+- **持久化**：中性位置与增益写入 `data/calibration.yml`（`neutralValid/neutralSignal/relativeGain`），
+  下次启动自动加载；`C` 键在 RELATIVE 模式下重取中性位置；
+- **切换**：`H` 键循环 融合 → 纯眼 → 纯头 → **RELATIVE** → 融合（菜单「模式 → 切换控制模式」同样可用）；
+  也可用 `--control relative` 启动参数直接进入 RELATIVE 模式（无 `calibration.yml` 时启动即自动开始 2.5s 标定）。
+- **信号眼选择**：取最宽的两只眼（与 `estimateHead` 一致），并要求大致同一水平线（纵向差 < 脸高 35%），否则退回人脸中心。
+
+详见 [`头动控制改进说明.md`](头动控制改进说明.md)。
+
+### 快速验证
+
+```bat
+:: 1) 冒烟：不打开窗口跑测试视频 120 帧（与自动评分机器人一致）
+x64\Release\EyeGazePassword.exe --video data\test.avi --frames 120 --loop --no-gui
+
+:: 2) 瞳孔定位离线评测（Hough 圆 vs 原 OTSU 质心）
+x64\Release\EyeGazePassword.exe --pupil-test
+set PUPIL_TEST_FULL=1 && x64\Release\EyeGazePassword.exe --pupil-test   :: 完整 225 例（较慢）
+
+:: 3) 单独编 eye_test（可选）
+tools\build_eye_test.bat && tools\eye_test.exe pupil 3 && tools\eye_test.exe baseline 3
+
+:: 4) RELATIVE 模式：按 H 切到 RELATIVE（自动开始 2.5s 中性位标定），+/- 调增益，C 重取中性位
+x64\Release\EyeGazePassword.exe --video data\headmove.avi --loop --control relative
+:: 无界面验证（自动标定 + 选格日志）
+x64\Release\EyeGazePassword.exe --video data\headmove.avi --frames 200 --loop --no-gui --control relative
+```
+
 
 ## 常见问题
 
